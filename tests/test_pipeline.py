@@ -157,3 +157,25 @@ def test_viewer_payload_carries_every_row_and_frame(demo):
     assert len(data["markings"]) == 20 and len(data["groups"]) == 2
     page = viewer.page(data, None)
     assert "/*__DATA__*/" not in page and '"video_id":"demo"' in page
+
+
+def test_auto_keyframes_follow_the_pan_from_one_hand_keyframe(demo):
+    from motionlens import autokey
+
+    root, _, truth, cfg = demo
+    cal = json.loads((root / "demo_calibration.json").read_text())
+    cal["keyframes"] = cal["keyframes"][:1]
+    path = root / "auto.json"
+    path.write_text(json.dumps(cal))
+    added = autokey.run("demo", path, root, stages.markings(cal, cfg), step=10)
+    after = json.loads(path.read_text())["keyframes"]
+    assert after[0] == cal["keyframes"][0]  # the hand keyframe is untouched
+    assert len(added) >= 6 and max(added) >= 100
+    assert all(k["source"] == "auto" for k in after[1:])
+    # Carried at most 12 frames from a keyframe, positions still match the truth.
+    strict = Config(out_dir=cfg.out_dir, domain="football", max_propagate_frames=12)
+    df = trusted(pl.read_parquet(stages.silver("demo", path, strict) / "observations.parquet"))
+    assert df["frame_id"].max() >= 100
+    assert np.percentile(_error(df, truth), 95) < 1.0
+    # A second run rebuilds the auto keyframes instead of piling them up.
+    assert autokey.run("demo", path, root, stages.markings(cal, cfg), step=10) == added

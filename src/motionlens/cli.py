@@ -23,6 +23,11 @@ def main() -> None:
     p.add_argument("--units", default=None)
     p.add_argument("--bounds", type=float, nargs=4, metavar=("X1", "Y1", "X2", "Y2"))
 
+    p = sub.add_parser("keyframes", help="hand keyframes -> more keyframes, locked onto the markings")
+    p.add_argument("video_id")
+    p.add_argument("--calibration", help="default: <out_dir>/calibrations/<video_id>.json")
+    p.add_argument("--step", type=int, default=10, help="frames between locks")
+
     p = sub.add_parser("silver", help="bronze + calibration -> world coordinates, trajectories")
     p.add_argument("video_id")
     p.add_argument("--calibration", help="default: <out_dir>/calibrations/<video_id>.json")
@@ -49,6 +54,14 @@ def main() -> None:
         annotate(args.video, args.frame,
                  args.calibration or root / "calibrations" / f"{video_id}.json",
                  args.units, args.bounds)  # fmt: skip
+    elif args.command == "keyframes":
+        from motionlens import autokey, calibrate, stages
+
+        path = args.calibration or root / "calibrations" / f"{args.video_id}.json"
+        added = autokey.run(args.video_id, path, root, stages.markings(calibrate.load(path), cfg),
+                            args.step)  # fmt: skip
+        print(f"{len(added)} auto keyframes added to {path}. Check them in the dashboard's "
+              "Debug mode before trusting the result.")
     elif args.command == "silver":
         from motionlens import stages
 

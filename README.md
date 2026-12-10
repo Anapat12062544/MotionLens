@@ -76,6 +76,21 @@ If the camera moves, annotate more frames the same way (`--frame 150`, `--frame 
 cross-checked; one annotated frame every 3–5 seconds of panning is a sensible start.
 Annotate again after every cut.
 
+**Step 2b (optional) — let it add keyframes for you.** With one hand-annotated
+keyframe per shot, this walks each shot by camera motion and locks the calibration
+onto the painted markings every 10 frames, saving each good lock as a keyframe:
+
+```bash
+uv run motionlens --config configs/default.yaml keyframes play01
+```
+
+It needs paint in view and a sharp picture (it was built on 1080p footage; at 360p
+expect few locks). Panning across a stretch with only touchlines it stops or can
+latch onto the wrong line, so annotate one keyframe on each side of such a stretch
+and check the result in the dashboard's **Debug** mode. Auto keyframes are marked
+`"source": "auto"` in the calibration file and are rebuilt on every run; your own
+are never changed.
+
 **Step 3 — world coordinates and trajectories.**
 
 ```bash

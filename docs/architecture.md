@@ -109,6 +109,13 @@ Line-locking the homography onto the markings every frame (refining instead of
 checking) was built and dropped: at 360p it latched onto the wrong parallel line
 often enough to make positions worse. See `docs/spatial-audit.md`.
 
+It came back in a narrower role (`autokey.py`, `motionlens keyframes`): not every
+frame, but every 10th, to create keyframes from one hand-annotated seed per shot,
+and only accepting a lock that explains at least 80 % of the visible markings
+within 3.2 px. On a 1080p clip it produced 105 keyframes from 9 seeds. It still
+mislocks where little paint is in view; a wrong lock typically explains about half
+the markings, which is what the 80 % rule is for.
+
 ## Trajectories
 
 Per track: rows the calibration trusts → a constant-velocity Kalman filter gates
