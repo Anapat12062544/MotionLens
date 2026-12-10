@@ -12,10 +12,10 @@ footage. Nothing is validated yet.
 | 3 Trajectories: gaps, smoothing, speed, direction | ✅ | ❌ |
 | 4 Dynamic calibration: camera motion, scene cuts, quality flags | ✅ | ❌ |
 | 5 Dashboard: synchronized views, playback, selection | ✅ | ❌ |
-| 6 Analytics: core + football module | ✅ | ❌ |
+| 6 Analytics: core + football (soccer) module | ✅ | ❌ |
 
-Synthetic-clip results (150 frames, camera pans 20 yd and zooms 15 %, two keyframes):
-median position error 0.03 yd, worst 0.11 yd. Real footage will be worse: the
+Synthetic-clip results (150 frames, camera pans 20 m and zooms 15 %, two keyframes):
+median position error 0.02 m, worst 0.10 m. Real footage will be worse: the
 synthetic field is flat, sharply textured, has no lens distortion, and the "detector"
 is perfect.
 
@@ -31,6 +31,10 @@ is perfect.
    (player / referee / ball) and fine-tune; point `weights:` at the result.
 5. **Ground truth for tracking metrics.** Annotate one clip in MOT format, then
    compute IDF1/HOTA with TrackEval. Until then only proxies are reported.
+6. **Use public ground truth before annotating anything.** SoccerNet-GSR (200
+   broadcast clips with pitch positions, team, jersey number) scores positions per
+   frame. For tactics, one World Cup 2022 match: FIFA+ replay as video, PFF FC
+   tracking and StatsBomb events as the answer key. Access and licences unchecked.
 
 ## Later, if the real-footage run shows the need
 

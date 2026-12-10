@@ -4,31 +4,41 @@
 # --- bronze: detection and tracking ---
 weights: yolo11n.pt      # pretrained name or a path to custom-trained weights
 device: auto             # auto = mps if available, else cpu. Or: cpu | mps | cuda:0
-conf: 0.25               # detection confidence threshold
+conf: 0.1                # low on purpose: the tracker uses weak detections to keep a track alive, not to start one
 imgsz: 1280              # broadcast players are small; 640 loses many of them
 classes: [0, 32]         # COCO ids: person, sports ball. null = every class the model knows
-tracker: bytetrack.yaml  # or botsort.yaml (adds camera-motion compensation, slower)
+tracker: configs/botsort_broadcast.yaml  # or bytetrack.yaml (faster, loses tracks when the camera pans)
 stride: 1                # process every Nth frame
 max_frames: null         # stop after N processed frames (null = whole clip)
 out_dir: data
 annotated_video: true
 
-# --- silver: calibration. Distances are in the calibration's world units (yards for football) ---
+# --- silver: calibration. Distances are in the calibration's world units (metres for football) ---
 calibration_max_rmse: 1.0     # a keyframe whose landmark fit is worse is rejected
 max_reprojection_error: 1.5   # rows above this are flagged unreliable
 max_propagate_frames: 150     # how far a homography may be carried from a keyframe
+drift_per_frame: 0.05         # assumed error growth when carried from one keyframe only
+check_lines: true             # check each frame's calibration against the field markings
+max_line_error_px: 8.0        # frames whose markings miss their lines by more are unreliable
+contact: head                 # ground contact: head (box top + steady height) or bottom
 bounds_margin: 5.0            # allowed distance outside the calibration's bounds
 airborne_classes: [sports ball]
 
 # --- silver: groups and trajectories ---
 teams: 2                 # colour clusters for group_id; 0 disables
+other_groups: 1          # extra colour clusters (referee, goalkeepers, stewards); they get no group_id
 group_class: person
-max_gap_frames: 10       # longest gap bridged by interpolation
-smooth_window: 9         # Savitzky-Golay window in frames; below 5 disables smoothing
+max_gap_frames: 10       # longest gap bridged by interpolation; longer starts a new segment
+smoother: kalman         # kalman (constant velocity + RTS smoother) | savgol | none
+motion_noise: 4.0        # kalman: random acceleration, m/s^2 (higher follows sharp cuts, jitters more)
+position_noise: 0.3      # kalman: position noise when the projection gives none
+contact_noise_px: 1.5    # ground-contact noise in pixels, projected per row into metres
+switch_frames: 3         # this many unexplainable positions in a row end a segment
+smooth_window: 9         # savgol only: window in frames
 max_speed: 12.0          # world units per second; faster is flagged unreliable
 
 # --- gold ---
 grid_cell: 2.0           # occupancy cell size
 proximity_radius: 5.0
 movement_clusters: 4
-domain: football         # null = core analytics only
+domain: football         # association football (soccer). null = core analytics only

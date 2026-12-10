@@ -4,11 +4,14 @@ import json
 import logging
 from pathlib import Path
 
+import numpy as np
 import polars as pl
 from scipy.cluster.vq import kmeans2
 
 from motionlens import analytics, calibrate, football, trajectory
 from motionlens.config import Config
+from motionlens.geometry import steady_contact
+from motionlens.ingest import frames
 from motionlens.schema import OBSERVATION_SCHEMA, validate
 
 log = logging.getLogger("motionlens")
@@ -26,16 +29,35 @@ def assign_groups(df: pl.DataFrame, appearance: pl.DataFrame, cfg: Config) -> pl
         .agg(pl.median("l", "a", "b"))
         .sort("track_id")
     )
-    if colour.height < cfg.teams:
+    if colour.height < cfg.teams + cfg.other_groups:
         return df
-    _, labels = kmeans2(colour.select("l", "a", "b").to_numpy(), cfg.teams, minit="++", seed=0)
-    groups = colour.select("track_id", pl.Series("g", [f"group_{i}" for i in labels]))
+    k = cfg.teams + cfg.other_groups
+    # Hue only (a, b): lightness varies with shade and distance more than between kits.
+    _, labels = kmeans2(colour.select("a", "b").to_numpy(), k, minit="++", seed=0)
+    # The `teams` clusters with the most observations are the teams; the rest
+    # (referee, goalkeepers, stewards) keep a null group_id.
+    size = np.bincount(
+        labels, weights=colour.join(appearance.group_by("track_id").len(), on="track_id",
+                                    maintain_order="left")["len"].to_numpy(), minlength=k,
+    )  # fmt: skip
+    name = {int(c): f"group_{i}" for i, c in enumerate(sorted(np.argsort(size)[::-1][: cfg.teams]))}
+    groups = colour.select(
+        "track_id", pl.Series("g", [name.get(int(i)) for i in labels], pl.String)
+    )
     return (
         df.drop("group_id")
         .join(groups, on="track_id", how="left")
         .rename({"g": "group_id"})
-        .select(list(OBSERVATION_SCHEMA))
+        .select(list(OBSERVATION_SCHEMA) + [c for c in trajectory.NOISE if c in df.columns])
     )
+
+
+def markings(cal: dict, cfg: Config) -> list[np.ndarray]:
+    """The domain's field markings in calibration coordinates (empty if none)."""
+    if cfg.domain != "football":
+        return []
+    x1, y1, x2, y2 = cal.get("bounds") or football.BOUNDS
+    return [m + [x1, y1] for m in football.markings(x2 - x1, y2 - y1)]
 
 
 def silver(video_id: str, calibration_path: str | Path, cfg: Config) -> Path:
@@ -45,20 +67,38 @@ def silver(video_id: str, calibration_path: str | Path, cfg: Config) -> Path:
     run = json.loads((bronze / "run.json").read_text())
     fps, stride = run["video"]["fps"], run["config"]["stride"]
     cal = calibrate.load(calibration_path)
+    obs = pl.read_parquet(bronze / "observations.parquet")
+    # Bronze written before a column was added to the contract: add it, empty.
+    obs = obs.with_columns(pl.lit(None, t).alias(c) for c, t in OBSERVATION_SCHEMA.items()
+                           if c not in obs.columns).select(list(OBSERVATION_SCHEMA))  # fmt: skip
+    motion = pl.read_parquet(bronze / "camera_motion.parquet")
+    if cfg.contact == "head":
+        obs = steady_contact(obs, run["video"]["height"])
 
-    df = calibrate.project_observations(
-        pl.read_parquet(bronze / "observations.parquet"),
-        pl.read_parquet(bronze / "camera_motion.parquet"),
-        cal,
-        cfg,
+    homographies = calibrate.frame_homographies(
+        motion, calibrate.fit_keyframes(cal, cfg.calibration_max_rmse)
     )
+    line_errors = {}
+    if cfg.check_lines and (lines := markings(cal, cfg)):
+        boxes = {f: g.select("bbox_x1", "bbox_y1", "bbox_x2", "bbox_y2").to_numpy()
+                 for (f,), g in obs.group_by("frame_id")}  # fmt: skip
+        for f, _, image in frames(run["video"]["path"], stride, run["config"]["max_frames"]):
+            if (h := calibrate.nearest(homographies.get(f, (None, None)))) is not None:
+                e = calibrate.line_error(h[0], *calibrate.line_map(image, boxes.get(f)), lines)
+                if e is not None:
+                    line_errors[f] = e
+
+    df = calibrate.project_observations(obs, homographies, cal, cfg, line_errors)
     if cfg.teams:
         df = assign_groups(df, pl.read_parquet(bronze / "appearance.parquet"), cfg)
     df = trajectory.build(df, cfg, fps, stride)
     validate(df)
     df.write_parquet(out / "observations.parquet")
+    table = calibrate.calibration_table(homographies, line_errors)
+    table.write_parquet(out / "calibration.parquet")
 
     ok = analytics.trusted(df)
+    checked = table["line_error_px"].drop_nulls()
     summary = {
         "calibration": cal,
         "rows": df.height,
@@ -69,10 +109,19 @@ def silver(video_id: str, calibration_path: str | Path, cfg: Config) -> Path:
         ),
         "median_reprojection_error": ok["reprojection_error"].median(),
         "max_reprojection_error": ok["reprojection_error"].max(),
+        "calibration_quality": {
+            "frames": table.height,
+            "frames_checked_against_lines": checked.len(),
+            "line_error_px_median": checked.median(),
+            "line_error_px_p90": checked.quantile(0.9),
+            "frames_between_two_keyframes": int(table["two_keyframes"].sum()),
+        },
+        "segments": df.drop_nulls("segment_id").select("track_id", "segment_id").n_unique(),
     }
     (out / "run.json").write_text(json.dumps(summary, indent=2))
-    log.info("silver rows=%d flags=%s missing_rate=%s out=%s", df.height,
-             summary["quality_flags"], summary["missing_observation_rate"], out)  # fmt: skip
+    log.info("silver rows=%d flags=%s missing_rate=%s line_error_px=%s out=%s", df.height,
+             summary["quality_flags"], summary["missing_observation_rate"],
+             summary["calibration_quality"]["line_error_px_median"], out)  # fmt: skip
     return out
 
 
@@ -93,14 +142,10 @@ def gold(video_id: str, cfg: Config) -> Path:
         "group_shape": analytics.group_shape(df),
     }
     if cfg.domain == "football":
-        zones = football.ZONES | zones
+        x1, y1, x2, y2 = cal.get("bounds") or football.BOUNDS
+        zones = football.zones(x2 - x1, y2 - y1) | zones
         tables["separation"] = football.separation(df)
-        snap = football.snap_frame(df)
-        if snap is None:
-            log.warning("no snap found: formation and routes skipped")
-        else:
-            tables["formation"] = football.formation(df, snap)
-            tables["routes"] = football.routes(df, snap)
+        tables["formation"] = football.formation(df)
     if zones:
         tables["zone_events"] = analytics.zone_events(df, zones)
 

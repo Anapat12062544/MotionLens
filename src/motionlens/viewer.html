@@ -1,0 +1,671 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MotionLens viewer</title>
+<style>
+  :root {
+    --bg: #141619; --panel: #1b1e22; --panel2: #21252a; --line: #2c3137; --line2: #3a4047;
+    --text: #d5dae0; --muted: #8b949d; --faint: #5d656e; --accent: #e2b45a;
+    --ok: #5f8f86; --warn: #c99a45; --bad: #c4584f;
+    --pitch: #1a2320; --pitch-line: rgba(214, 226, 220, 0.42);
+    font: 12px/1.35 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); overflow: hidden; }
+  button, select, input { font: inherit; color: inherit; }
+  .num { font-variant-numeric: tabular-nums; }
+  #app { display: flex; flex-direction: column; height: 100%; padding: 8px; gap: 8px; }
+
+  header { display: flex; align-items: center; gap: 12px; height: 30px; }
+  .brand { font-weight: 600; letter-spacing: .02em; }
+  .brand .vid { color: var(--muted); font-weight: 400; margin-left: 6px; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .seg button { background: transparent; border: 0; padding: 4px 10px; color: var(--muted); cursor: pointer; }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .seg button.on { background: var(--panel2); color: var(--text); }
+  .seg button:focus-visible, .btn:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+  header .status { margin-left: auto; color: var(--muted); display: flex; gap: 10px; align-items: center; }
+  .badge { display: inline-flex; align-items: center; gap: 5px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+
+  .panels { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; min-height: 0; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; overflow: hidden;
+           display: flex; flex-direction: column; min-width: 0; }
+  .ph { height: 26px; display: flex; align-items: center; justify-content: space-between;
+        padding: 0 10px; border-bottom: 1px solid var(--line); color: var(--muted); }
+  .ph .title { color: var(--text); font-weight: 500; }
+  .pb { position: relative; background: #0f1113; }
+  #vid, #pc { position: absolute; }
+  #bc { position: absolute; inset: 0; cursor: grab; }
+  #bc.drag { cursor: grabbing; }
+  .hint { position: absolute; right: 8px; bottom: 6px; color: var(--faint); font-size: 11px; pointer-events: none; }
+  .novideo { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--faint); }
+
+  .transport { display: flex; align-items: center; gap: 8px; height: 36px; background: var(--panel);
+               border: 1px solid var(--line); border-radius: 6px; padding: 0 8px; }
+  .btn { background: var(--panel2); border: 1px solid var(--line); border-radius: 5px; height: 24px;
+         min-width: 28px; padding: 0 8px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+  .btn:hover { border-color: var(--line2); }
+  .btn.on { border-color: var(--accent); color: var(--accent); }
+  #timeline { flex: 1; height: 24px; cursor: pointer; display: block; min-width: 0; }
+  .readout { color: var(--muted); min-width: 132px; text-align: right; }
+  .readout b { color: var(--text); font-weight: 500; }
+  select { background: var(--panel2); border: 1px solid var(--line); border-radius: 5px; height: 24px; padding: 0 4px; }
+
+  .inspector { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; height: 148px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; overflow: hidden; }
+  .card h3 { margin: 0 0 6px; font-size: 11px; font-weight: 500; color: var(--muted); text-transform: none; letter-spacing: .02em; }
+  .kv { display: grid; grid-template-columns: auto 1fr auto 1fr; gap: 2px 10px; }
+  .kv span:nth-child(odd) { color: var(--muted); }
+  .kv span:nth-child(even) { text-align: right; font-variant-numeric: tabular-nums; }
+  .big { font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+  .muted { color: var(--muted); }
+  .row { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+  .row label { display: inline-flex; gap: 5px; align-items: center; cursor: pointer; color: var(--text); }
+  .row input[type=range] { width: 90px; accent-color: var(--accent); }
+  .row input[type=checkbox] { accent-color: var(--accent); margin: 0; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 12px;
+          padding: 2px 8px; cursor: pointer; user-select: none; }
+  .chip.off { opacity: .4; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="brand">MotionLens<span class="vid" id="vidname"></span></div>
+    <div class="seg" id="modes" role="tablist" aria-label="View mode">
+      <button data-m="presentation" title="Presentation (1)">Presentation</button>
+      <button data-m="analysis" title="Analysis (2)">Analysis</button>
+      <button data-m="debug" title="Debug (3)">Debug</button>
+    </div>
+    <div class="status" id="status"></div>
+  </header>
+
+  <main class="panels" id="panels">
+    <section class="panel">
+      <div class="ph"><span class="title">Source · perspective</span><span class="num" id="pmeta"></span></div>
+      <div class="pb" id="pbody">
+        <video id="vid" muted playsinline preload="auto"></video>
+        <canvas id="pc"></canvas>
+      </div>
+    </section>
+    <section class="panel">
+      <div class="ph"><span class="title">Tactical · bird's-eye</span><span class="num" id="bmeta"></span></div>
+      <div class="pb" id="bbody">
+        <canvas id="bc"></canvas>
+        <div class="hint">scroll to zoom · drag to pan · double-click to reset</div>
+      </div>
+    </section>
+  </main>
+
+  <div class="transport">
+    <button class="btn" id="prev" title="Previous frame (←)" aria-label="Previous frame">◀︎</button>
+    <button class="btn" id="play" title="Play / pause (space)" aria-label="Play">▶︎</button>
+    <button class="btn" id="next" title="Next frame (→)" aria-label="Next frame">▶︎|</button>
+    <canvas id="timeline" aria-label="Timeline"></canvas>
+    <select id="speed" title="Playback speed" aria-label="Playback speed">
+      <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
+      <option value="1" selected>1×</option><option value="2">2×</option>
+    </select>
+    <div class="readout num" id="readout"></div>
+  </div>
+
+  <section class="inspector" id="insp"></section>
+</div>
+
+<script>
+"use strict";
+const D = /*__DATA__*/null;
+const VIDEO_SRC = "__VIDEO_SRC__";
+
+// ---------- data ----------------------------------------------------------
+const R = D.rows, N = R.f.length, F = D.frames.length, FPS = D.fps;
+const byFrame = Array.from({ length: F }, () => []);
+for (let i = 0; i < N; i++) byFrame[R.f[i]].push(i);
+// Previous row of the same trajectory segment. A trail follows only these links,
+// so it can never cross a tracking gap or join two identities.
+const prevInSeg = new Int32Array(N).fill(-1);
+{
+  const last = new Map();
+  for (let i = 0; i < N; i++) {
+    if (R.s[i] < 0) continue;
+    const k = R.t[i] * 100000 + R.s[i];
+    if (last.has(k)) prevInSeg[i] = last.get(k);
+    last.set(k, i);
+  }
+}
+const frameIndex = new Map(D.frames.map((f, i) => [f, i]));
+function indexOfVideoFrame(n) {  // nearest processed frame at or before n
+  if (frameIndex.has(n)) return frameIndex.get(n);
+  let lo = 0, hi = F - 1;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (D.frames[m] <= n) lo = m; else hi = m - 1; }
+  return lo;
+}
+const groupOf = t => (D.tracks[t] || {}).g;
+const isBall = t => ((D.tracks[t] || {}).k || "").includes("ball");
+const colourOf = t => isBall(t) ? "#f1f1ee" : (D.groups[groupOf(t)] || D.neutral);
+const groups = Object.keys(D.groups);
+const L = D.bounds ? D.bounds[2] - D.bounds[0] : 105, W = D.bounds ? D.bounds[3] - D.bounds[1] : 68;
+const X0 = D.bounds ? D.bounds[0] : 0, Y0 = D.bounds ? D.bounds[1] : 0;
+
+// homographies: image -> world per frame; world -> image is its inverse
+const Hinv = new Array(F);
+function inv3(m) {
+  const [a, b, c, d, e, f, g, h, i] = m;
+  const A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g, det = a * A + b * B + c * C;
+  if (!det) return null;
+  return [A / det, -(b * i - c * h) / det, (b * f - c * e) / det,
+          B / det, (a * i - c * g) / det, -(a * f - c * d) / det,
+          C / det, -(a * h - b * g) / det, (a * e - b * d) / det];
+}
+function toImage(fi) {  // world -> image for frame fi, with the in-front-of-camera sign
+  if (Hinv[fi] !== undefined) return Hinv[fi];
+  const H = D.frame.h[fi];
+  let out = null;
+  if (H) {
+    const M = inv3(H);
+    if (M) {
+      const cw = apply(H, D.width / 2, D.height / 2);  // a ground point the camera sees
+      out = { M, sign: Math.sign(M[6] * cw[0] + M[7] * cw[1] + M[8]) };
+    }
+  }
+  return (Hinv[fi] = out);
+}
+function apply(M, x, y) { const w = M[6] * x + M[7] * y + M[8]; return [(M[0] * x + M[1] * y + M[2]) / w, (M[3] * x + M[4] * y + M[5]) / w]; }
+function project(P, x, y) {  // world -> image px, null if behind the camera
+  const w = P.M[6] * x + P.M[7] * y + P.M[8];
+  if (Math.sign(w) !== P.sign) return null;
+  return [(P.M[0] * x + P.M[1] * y + P.M[2]) / w, (P.M[3] * x + P.M[4] * y + P.M[5]) / w];
+}
+
+// ---------- state ---------------------------------------------------------
+const MODES = {
+  presentation: { trails: false, ids: false, vectors: false, speed: false, grid: false, heat: "off" },
+  analysis:     { trails: true,  ids: true,  vectors: false, speed: false, grid: false, heat: "off" },
+  debug:        { trails: true,  ids: true,  vectors: true,  speed: true,  grid: true,  heat: "off" },
+};
+const S = Object.assign({
+  mode: "analysis", frame: 0, playing: false, sel: null, trailSec: 2,
+  hidden: new Set(), boxes: true, pitch: true, raw: true, view: null,
+}, MODES.analysis);
+
+// ---------- elements ------------------------------------------------------
+const $ = s => document.querySelector(s);
+const video = $("#vid"), pc = $("#pc"), bc = $("#bc"), tl = $("#timeline");
+$("#vidname").textContent = D.video_id;
+let hasVideo = false;
+if (VIDEO_SRC) {
+  const bin = atob(VIDEO_SRC.slice(VIDEO_SRC.indexOf(",") + 1));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  video.src = URL.createObjectURL(new Blob([bytes], { type: "video/mp4" }));
+  hasVideo = true;
+} else {
+  const msg = document.createElement("div");
+  msg.className = "novideo"; msg.textContent = "Source video not playable in the browser — overlays only";
+  $("#pbody").appendChild(msg);
+}
+
+// ---------- layout --------------------------------------------------------
+let pScale = 1, pW = 0, pH = 0, bW = 0, bH = 0;
+function dpr() { return window.devicePixelRatio || 1; }
+function sizeCanvas(c, w, h) { c.width = Math.round(w * dpr()); c.height = Math.round(h * dpr()); c.style.width = w + "px"; c.style.height = h + "px"; }
+function layout() {
+  const app = $("#app").getBoundingClientRect();
+  const fixed = 30 + 36 + 148 + 8 * 3 + 16 + 26;  // header, transport, inspector, gaps, padding, panel header
+  const panelW = ($("#panels").clientWidth - 8) / 2 - 2;
+  const h = Math.max(160, Math.min(app.height - fixed, panelW * D.height / D.width));
+  for (const el of [$("#pbody"), $("#bbody")]) el.style.height = h + "px";
+  pW = Math.min(panelW, h * D.width / D.height); pH = pW * D.height / D.width;
+  const left = (panelW - pW) / 2, top = (h - pH) / 2;
+  for (const el of [video, pc]) { el.style.left = left + "px"; el.style.top = top + "px"; el.style.width = pW + "px"; el.style.height = pH + "px"; }
+  sizeCanvas(pc, pW, pH);
+  pScale = pW / D.width;
+  bW = panelW; bH = h; sizeCanvas(bc, bW, bH);
+  const tr = tl.getBoundingClientRect(); sizeCanvas(tl, tr.width, 24);
+  if (!S.view || S.view.fit) fitView();
+  draw();
+}
+function fitView() {
+  const m = 4, s = Math.min(bW / (L + 2 * m), bH / (W + 2 * m));
+  S.view = { s, ox: (bW - L * s) / 2 - X0 * s, oy: (bH + W * s) / 2 + Y0 * s, fit: true };
+}
+const bx = x => S.view.ox + x * S.view.s, by = y => S.view.oy - y * S.view.s;  // y up: near touchline at the bottom
+
+// ---------- helpers -------------------------------------------------------
+function rowsNow() {
+  const out = [];
+  for (const i of byFrame[S.frame]) {
+    if (S.hidden.has(groupOf(R.t[i]) ?? "_other")) continue;
+    if (S.mode !== "debug" && R.q[i] !== 0) continue;
+    out.push(i);
+  }
+  return out;
+}
+const trusted = i => R.q[i] === 0 && R.x[i] !== null;
+function fmt(v, d = 1, unit = "") { return v === null || v === undefined || Number.isNaN(v) ? "–" : v.toFixed(d) + unit; }
+function hexA(hex, a) { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; }
+function time(fi) { const t = D.frames[fi] / FPS, m = Math.floor(t / 60); return `${m}:${(t - m * 60).toFixed(2).padStart(5, "0")}`; }
+
+// ---------- perspective view -------------------------------------------------
+function drawPerspective() {
+  const g = pc.getContext("2d");
+  g.setTransform(dpr() * pScale, 0, 0, dpr() * pScale, 0, 0);
+  g.clearRect(0, 0, D.width, D.height);
+  const lw = 1 / pScale;  // one screen pixel in image units
+  const P = toImage(S.frame);
+  const debug = S.mode === "debug";
+
+  if (debug && S.pitch && P) {  // calibration check: markings drawn through this frame's homography
+    g.strokeStyle = "rgba(120, 220, 255, 0.75)"; g.lineWidth = lw;
+    for (const m of D.markings) {
+      g.beginPath(); let pen = false;
+      for (const [x, y] of m) {
+        const p = project(P, x, y);
+        if (!p || p[0] < -D.width || p[0] > 2 * D.width || p[1] < -D.height || p[1] > 2 * D.height) { pen = false; continue; }
+        pen ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1]); pen = true;
+      }
+      g.stroke();
+    }
+  }
+  if (debug && D.keyframes[S.frame]) {
+    g.strokeStyle = "#ffe36e"; g.lineWidth = 1.5 * lw;
+    for (const [x, y] of D.keyframes[S.frame]) { const r = 5 * lw; g.beginPath(); g.moveTo(x - r, y); g.lineTo(x + r, y); g.moveTo(x, y - r); g.lineTo(x, y + r); g.stroke(); }
+  }
+
+  const rows = rowsNow();
+  if (S.trails && P) {  // world trails re-projected through the current camera: they stay on the grass while it pans
+    for (const i of rows) if (R.s[i] >= 0 && (S.sel === null || S.mode !== "presentation" || R.t[i] === S.sel)) trail(i, (x, y) => project(P, x, y), g, lw * 1.6);
+  }
+  const labels = [];
+  for (const i of rows) {
+    const t = R.t[i], col = R.q[i] === 0 ? colourOf(t) : "#c4584f", sel = t === S.sel;
+    let cx = R.ix[i], cy = R.iy[i], w = R.b1[i] === null ? null : R.b3[i] - R.b1[i];
+    if (cx === null && P && R.x[i] !== null) { const p = project(P, R.x[i], R.y[i]); if (p) [cx, cy] = p; }
+    if (cx === null) continue;
+    if (w === null) w = 10;
+    if (isBall(t)) {
+      g.fillStyle = "#f1f1ee"; g.beginPath(); g.arc(cx, cy - w / 2, Math.max(w / 2, 3 * lw), 0, 7); g.fill();
+      continue;
+    }
+    if (debug && S.boxes && R.b1[i] !== null) {
+      g.strokeStyle = hexA(col.startsWith("#") ? col : "#c4584f", 0.9); g.lineWidth = lw;
+      g.strokeRect(R.b1[i], R.b2[i], R.b3[i] - R.b1[i], R.b4[i] - R.b2[i]);
+      g.fillStyle = "rgba(15,17,19,.75)"; g.fillRect(R.b1[i], R.b4[i] + 1 * lw, 28 * lw, 11 * lw);
+      g.fillStyle = "#d5dae0"; g.font = `${10 * lw}px sans-serif`; g.fillText(fmt(R.c[i], 2), R.b1[i] + 2 * lw, R.b4[i] + 10 * lw);
+      // raw bottom-centre vs the steadied ground contact actually projected
+      g.fillStyle = "#ff6b6b"; g.fillRect((R.b1[i] + R.b3[i]) / 2 - 1.5 * lw, R.b4[i] - 1.5 * lw, 3 * lw, 3 * lw);
+    }
+    const rx = Math.max(w * 0.55, 5 * lw), ry = rx * 0.32;
+    g.beginPath(); g.ellipse(cx, cy, rx, ry, 0, 0, 7);
+    g.fillStyle = hexA(sel ? "#e2b45a" : col, R.o[i] ? 0.12 : 0.28); g.fill();
+    g.lineWidth = (sel ? 2.2 : 1.4) * lw; g.strokeStyle = sel ? "#e2b45a" : col;
+    if (R.o[i]) g.setLineDash([3 * lw, 2 * lw]);
+    g.stroke(); g.setLineDash([]);
+    if (S.vectors && P && R.v[i] && R.v[i] > 0.5) {
+      const a = R.d[i] * Math.PI / 180, q = project(P, R.x[i] + 0.5 * R.v[i] * Math.cos(a), R.y[i] + 0.5 * R.v[i] * Math.sin(a));
+      if (q) { g.strokeStyle = "rgba(240,240,235,.85)"; g.lineWidth = 1.2 * lw; g.beginPath(); g.moveTo(cx, cy); g.lineTo(q[0], q[1]); g.stroke(); }
+    }
+    if (S.ids || sel) labels.push({ t, x: cx, y: (R.b2[i] ?? cy - 3 * w) - 3 * lw, col: sel ? "#e2b45a" : col, txt: String(t) + (debug && R.s[i] >= 0 ? `·${R.s[i]}` : "") });
+  }
+  // compact id tags; a tag that would overlap one already placed moves up
+  g.font = `600 ${10 * lw}px -apple-system, system-ui, sans-serif`; g.textBaseline = "middle";
+  const placed = [];
+  labels.sort((a, b) => a.y - b.y);
+  for (const l of labels) {
+    const w = g.measureText(l.txt).width + 6 * lw, h = 12 * lw;
+    let x = l.x - w / 2, y = l.y - h;
+    for (let k = 0; k < 6 && placed.some(p => x < p.x + p.w && p.x < x + w && y < p.y + p.h && p.y < y + h); k++) y -= h + 1 * lw;
+    placed.push({ x, y, w, h });
+    g.fillStyle = "rgba(15,17,19,.78)"; g.fillRect(x, y, w, h);
+    g.fillStyle = l.col; g.fillRect(x, y, 2 * lw, h);
+    g.fillStyle = "#e8ecef"; g.fillText(l.txt, x + 4 * lw, y + h / 2 + 0.5 * lw);
+  }
+}
+
+// trail of row i: back along its segment for trailSec seconds, fading with age
+function trail(i, toScreen, g, width, seconds = S.trailSec, alpha = 0.85) {
+  const f0 = D.frames[R.f[i]], span = seconds * FPS, col = R.t[i] === S.sel ? "#e2b45a" : colourOf(R.t[i]);
+  let j = i, prev = toScreen(R.x[i], R.y[i]);
+  g.lineWidth = width; g.lineCap = "round";
+  while (prev && (j = prevInSeg[j]) >= 0) {
+    const age = f0 - D.frames[R.f[j]];
+    if (age > span) break;
+    const p = toScreen(R.x[j], R.y[j]);
+    if (!p) break;
+    g.strokeStyle = hexA(col, alpha * (1 - age / span));
+    g.beginPath(); g.moveTo(prev[0], prev[1]); g.lineTo(p[0], p[1]); g.stroke();
+    prev = p;
+  }
+}
+
+// ---------- bird's-eye view ------------------------------------------------
+const heatCache = new Map();
+function heat(target) {
+  if (heatCache.has(target)) return heatCache.get(target);
+  const cell = 2, nx = Math.ceil(L / cell), ny = Math.ceil(W / cell), grid = new Float32Array(nx * ny);
+  for (let i = 0; i < N; i++) {
+    if (!trusted(i) || R.s[i] < 0) continue;
+    const t = R.t[i];
+    if (target === "sel" ? t !== S.sel : groupOf(t) !== target) continue;
+    const cx = Math.floor((R.x[i] - X0) / cell), cy = Math.floor((R.y[i] - Y0) / cell);
+    if (cx >= 0 && cy >= 0 && cx < nx && cy < ny) grid[cy * nx + cx] += 1 / FPS;  // seconds
+  }
+  const out = { grid, nx, ny, cell, max: Math.max(...grid) || 1 };
+  if (target !== "sel") heatCache.set(target, out);
+  return out;
+}
+
+function drawBirdsEye() {
+  const g = bc.getContext("2d"), s = S.view.s;
+  g.setTransform(dpr(), 0, 0, dpr(), 0, 0);
+  g.fillStyle = "#16191c"; g.fillRect(0, 0, bW, bH);
+  if (!D.calibrated) { g.fillStyle = "#5d656e"; g.font = "12px sans-serif"; g.fillText("Not calibrated: run `motionlens silver` for world positions", 16, 24); return; }
+  // pitch
+  g.fillStyle = "#1a2320"; g.fillRect(bx(X0), by(Y0 + W), L * s, W * s);
+  if (S.grid) {
+    g.strokeStyle = "rgba(255,255,255,0.05)"; g.lineWidth = 1; g.beginPath();
+    for (let x = X0; x <= X0 + L + 1e-6; x += 5) { g.moveTo(bx(x), by(Y0)); g.lineTo(bx(x), by(Y0 + W)); }
+    for (let y = Y0; y <= Y0 + W + 1e-6; y += 5) { g.moveTo(bx(X0), by(y)); g.lineTo(bx(X0 + L), by(y)); }
+    g.stroke();
+    g.fillStyle = "#5d656e"; g.font = "10px sans-serif";
+    for (let x = X0; x <= X0 + L; x += 10) g.fillText(String(x), bx(x) + 2, by(Y0) - 3);
+  }
+  if (S.heat !== "off") {
+    const target = S.heat === "sel" ? (S.sel === null ? null : "sel") : S.heat;
+    if (target) {
+      const h = heat(target), col = target === "sel" ? "#e2b45a" : (D.groups[target] || D.neutral);
+      for (let k = 0; k < h.grid.length; k++) if (h.grid[k]) {
+        const cx = k % h.nx, cy = Math.floor(k / h.nx);
+        g.fillStyle = hexA(col, 0.08 + 0.55 * Math.sqrt(h.grid[k] / h.max));
+        g.fillRect(bx(X0 + cx * h.cell), by(Y0 + (cy + 1) * h.cell), h.cell * s, h.cell * s);
+      }
+    }
+  }
+  g.strokeStyle = "rgba(214, 226, 220, 0.42)"; g.lineWidth = 1.2;
+  for (const m of D.markings) { g.beginPath(); m.forEach(([x, y], k) => k ? g.lineTo(bx(x), by(y)) : g.moveTo(bx(x), by(y))); g.stroke(); }
+  const cy = Y0 + W / 2;
+  for (const [gx, d] of [[X0, -1], [X0 + L, 1]]) g.strokeRect(Math.min(bx(gx), bx(gx + d * 1.5)), by(cy + 3.66), 1.5 * s, 7.32 * s);  // goals
+  g.fillStyle = "rgba(214, 226, 220, 0.55)";
+  for (const x of [X0 + 11, X0 + L - 11, X0 + L / 2]) { g.beginPath(); g.arc(bx(x), by(cy), 1.6, 0, 7); g.fill(); }
+
+  const rows = rowsNow();
+  const debug = S.mode === "debug";
+  // trails: short and fading for everyone; the selected player's whole current segment
+  if (S.trails) for (const i of rows) if (R.s[i] >= 0 && R.x[i] !== null) trail(i, (x, y) => [bx(x), by(y)], g, 1.6);
+  if (S.sel !== null && S.mode !== "presentation") {
+    const i = rows.find(r => R.t[r] === S.sel);
+    if (i !== undefined && R.s[i] >= 0) trail(i, (x, y) => [bx(x), by(y)], g, 1.2, 1e9, 0.4);
+  }
+  // spatial relationship: nearest teammate and nearest opponent of the selected player
+  if (S.sel !== null && S.mode === "analysis") {
+    const i = rows.find(r => R.t[r] === S.sel && trusted(r));
+    if (i !== undefined && groupOf(R.t[i])) {
+      const near = { mate: null, opp: null };
+      for (const j of rows) {
+        if (j === i || !trusted(j) || isBall(R.t[j]) || !groupOf(R.t[j])) continue;
+        const d = Math.hypot(R.x[j] - R.x[i], R.y[j] - R.y[i]), k = groupOf(R.t[j]) === groupOf(R.t[i]) ? "mate" : "opp";
+        if (!near[k] || d < near[k].d) near[k] = { j, d };
+      }
+      g.setLineDash([4, 3]); g.lineWidth = 1;
+      for (const k of ["mate", "opp"]) if (near[k]) {
+        const j = near[k].j; g.strokeStyle = k === "opp" ? "rgba(226,180,90,.8)" : "rgba(200,206,212,.5)";
+        g.beginPath(); g.moveTo(bx(R.x[i]), by(R.y[i])); g.lineTo(bx(R.x[j]), by(R.y[j])); g.stroke();
+        g.fillStyle = "#c8ced4"; g.font = "10px sans-serif";
+        g.fillText(near[k].d.toFixed(1) + " m", (bx(R.x[i]) + bx(R.x[j])) / 2 + 3, (by(R.y[i]) + by(R.y[j])) / 2 - 3);
+      }
+      g.setLineDash([]);
+    }
+  }
+  // markers
+  const r = Math.max(6.5, 0.85 * s);
+  const marks = [];
+  for (const i of rows) {
+    const t = R.t[i];
+    if (debug && S.raw && R.rx[i] !== null) {  // raw projection, joined to the filtered position
+      const ux = bx(R.rx[i]), uy = by(R.ry[i]);
+      g.strokeStyle = R.q[i] === 0 ? "rgba(200,206,212,.45)" : "rgba(196,88,79,.9)"; g.lineWidth = 1;
+      g.strokeRect(ux - 2, uy - 2, 4, 4);
+      if (R.x[i] !== null) { g.beginPath(); g.moveTo(ux, uy); g.lineTo(bx(R.x[i]), by(R.y[i])); g.stroke(); }
+    }
+    if (R.x[i] === null) continue;
+    const x = bx(R.x[i]), y = by(R.y[i]);
+    if (isBall(t)) { g.fillStyle = "#f1f1ee"; g.beginPath(); g.arc(x, y, 3, 0, 7); g.fill(); continue; }
+    marks.push({ i, t, x, y });
+  }
+  for (const m of marks) {
+    const { i, t, x, y } = m, sel = t === S.sel, col = R.q[i] === 0 ? colourOf(t) : "#c4584f";
+    if (S.vectors && R.v[i] && R.v[i] > 0.5) {
+      const a = R.d[i] * Math.PI / 180, len = 0.5 * R.v[i];  // metres covered in 0.5 s
+      const ex = bx(R.x[i] + len * Math.cos(a)), ey = by(R.y[i] + len * Math.sin(a));
+      g.strokeStyle = "rgba(235,238,240,.75)"; g.lineWidth = 1.3; g.beginPath(); g.moveTo(x, y); g.lineTo(ex, ey); g.stroke();
+      const h = Math.atan2(ey - y, ex - x); g.beginPath(); g.moveTo(ex, ey);
+      g.lineTo(ex - 5 * Math.cos(h - 0.45), ey - 5 * Math.sin(h - 0.45)); g.moveTo(ex, ey);
+      g.lineTo(ex - 5 * Math.cos(h + 0.45), ey - 5 * Math.sin(h + 0.45)); g.stroke();
+    }
+    g.beginPath(); g.arc(x, y, r, 0, 7);
+    if (R.o[i]) { g.fillStyle = hexA(col, 0.25); g.fill(); g.setLineDash([2, 2]); g.strokeStyle = col; g.lineWidth = 1.4; g.stroke(); g.setLineDash([]); }
+    else { g.fillStyle = col; g.fill(); g.strokeStyle = "rgba(10,12,14,.65)"; g.lineWidth = 1; g.stroke(); }
+    if (sel) { g.beginPath(); g.arc(x, y, r + 3.5, 0, 7); g.strokeStyle = "#e2b45a"; g.lineWidth = 2; g.stroke(); }
+  }
+  // identifiers: inside the marker; where markers crowd, outside with a leader line
+  g.font = `600 ${Math.max(9, Math.min(12, r * 1.05))}px -apple-system, system-ui, sans-serif`;
+  g.textAlign = "center"; g.textBaseline = "middle";
+  const boxes = marks.map(m => ({ x: m.x - r, y: m.y - r, w: 2 * r, h: 2 * r }));
+  const hit = (b, k) => boxes.some((o, j) => j !== k && b.x < o.x + o.w && o.x < b.x + b.w && b.y < o.y + o.h && o.y < b.y + b.h);
+  marks.forEach((m, k) => {
+    const txt = String(m.t), tw = g.measureText(txt).width;
+    const inside = tw < 2 * r - 2 && !marks.some((o, j) => j !== k && Math.hypot(o.x - m.x, o.y - m.y) < 1.6 * r);
+    if (inside) { g.fillStyle = "#0f1113"; g.fillText(txt, m.x, m.y + 0.5); }
+    else {
+      const w = tw + 6, h = 13;
+      const spots = [[0, -r - 9], [r + 6 + w / 2, -r], [r + 6 + w / 2, r], [0, r + 9], [-r - 6 - w / 2, -r], [-r - 6 - w / 2, r], [0, -r - 24]];
+      let best = spots[0];
+      for (const sp of spots) { const b = { x: m.x + sp[0] - w / 2, y: m.y + sp[1] - h / 2, w, h }; if (!hit(b, -1)) { best = sp; break; } }
+      const b = { x: m.x + best[0] - w / 2, y: m.y + best[1] - h / 2, w, h }; boxes.push(b);
+      g.strokeStyle = "rgba(200,206,212,.35)"; g.lineWidth = 1; g.beginPath(); g.moveTo(m.x, m.y); g.lineTo(b.x + w / 2, b.y + h / 2); g.stroke();
+      g.fillStyle = "rgba(15,17,19,.85)"; g.fillRect(b.x, b.y, w, h);
+      g.fillStyle = m.t === S.sel ? "#e2b45a" : "#e8ecef"; g.fillText(txt, b.x + w / 2, b.y + h / 2 + 0.5);
+    }
+    if (S.speed && R.v[m.i] !== null) { g.fillStyle = "#aab2ba"; g.font = "10px sans-serif"; g.fillText(R.v[m.i].toFixed(1), m.x, m.y + r + 8); g.font = `600 ${Math.max(9, Math.min(12, r * 1.05))}px -apple-system, system-ui, sans-serif`; }
+  });
+  g.textAlign = "start";
+}
+
+// ---------- timeline -------------------------------------------------------
+let tlImage = null;
+function drawTimeline() {
+  const g = tl.getContext("2d"), w = tl.width / dpr(), h = 24;
+  g.setTransform(dpr(), 0, 0, dpr(), 0, 0);
+  if (!tlImage) {  // per-frame calibration quality strip, drawn once
+    g.fillStyle = "#16191c"; g.fillRect(0, 0, w, h);
+    for (let k = 0; k < F; k++) {
+      const le = D.frame.le[k], hasH = !!D.frame.h[k];
+      g.fillStyle = !hasH ? "#4a2a2a" : le === null ? "#3a4047" : le > D.max_line_error_px ? "#c4584f" : le > 4 ? "#a07c3c" : "#3f6a63";
+      g.fillRect((k / F) * w, 14, Math.ceil(w / F) + 0.5, 6);
+      const n = byFrame[k].reduce((a, i) => a + (R.q[i] === 0), 0);  // trusted rows per frame
+      g.fillStyle = "#2f353b"; g.fillRect((k / F) * w, 12 - Math.min(10, n / 2.5), Math.ceil(w / F) + 0.5, Math.min(10, n / 2.5));
+    }
+    g.fillStyle = "#e8ecef";
+    for (const k of Object.keys(D.keyframes)) g.fillRect((k / F) * w - 0.5, 10, 1.5, 12);
+    tlImage = g.getImageData(0, 0, tl.width, tl.height);
+  } else g.putImageData(tlImage, 0, 0);
+  g.setTransform(dpr(), 0, 0, dpr(), 0, 0);
+  const x = ((S.frame + 0.5) / F) * w;
+  g.fillStyle = "#e2b45a"; g.fillRect(x - 1, 0, 2, h);
+}
+
+// ---------- inspector ------------------------------------------------------
+function chips() {
+  const counts = {};
+  for (const i of byFrame[S.frame]) if (R.q[i] === 0) { const k = groupOf(R.t[i]) ?? "_other"; counts[k] = (counts[k] || 0) + 1; }
+  return [...groups, "_other"].map(k => `<span class="chip ${S.hidden.has(k) ? "off" : ""}" data-g="${k}"><span class="dot" style="background:${D.groups[k] || D.neutral}"></span>${k === "_other" ? "other" : k.replace("group_", "team ")} <span class="muted num">${counts[k] || 0}</span></span>`).join("");
+}
+function selRow() { return S.sel === null ? undefined : byFrame[S.frame].find(i => R.t[i] === S.sel); }
+function inspector() {
+  const el = $("#insp"), i = selRow(), T = S.sel === null ? null : D.tracks[S.sel] || {};
+  const fi = S.frame, le = D.frame.le[fi], kd = D.frame.kd[fi];
+  const flagCounts = [0, 0, 0]; let interp = 0;
+  for (const j of byFrame[fi]) { flagCounts[R.q[j]]++; interp += R.o[j]; }
+  const toggles = (list) => list.map(([k, label]) => `<label><input type="checkbox" data-k="${k}" ${S[k] ? "checked" : ""}> ${label}</label>`).join("");
+  const sel = S.sel === null ? `<div class="muted">Click a player in either view to select.</div>` : `
+      <div class="big"><span class="dot" style="background:${colourOf(S.sel)}"></span>#${S.sel} <span class="muted" style="font-weight:400">${(T.g || "no team").replace("group_", "team ")}</span></div>
+      <div class="kv">
+        <span>speed</span><span>${i !== undefined ? fmt(R.v[i], 1, " m/s") : "not seen"}</span>
+        <span>accel.</span><span>${i !== undefined ? fmt(R.a[i], 1, " m/s²") : "–"}</span>
+        <span>distance</span><span>${fmt(T.dist, 1, " m")}</span>
+        <span>max speed</span><span>${fmt(T.vmax, 1, " m/s")}</span>
+        <span>tracked</span><span>${fmt(T.dur, 1, " s")}</span>
+        <span>segment</span><span>${i !== undefined && R.s[i] >= 0 ? R.s[i] : "–"}</span>
+      </div>`;
+  if (S.mode === "presentation") {
+    el.innerHTML = `<div class="card" style="grid-column: span 2"><h3>Teams on screen</h3><div class="row" id="chips">${chips()}</div></div>
+      <div class="card"><h3>Selected</h3>${sel}</div>`;
+  } else if (S.mode === "analysis") {
+    el.innerHTML = `<div class="card"><h3>Selected player</h3>${sel}</div>
+      <div class="card"><h3>Display</h3><div class="row">${toggles([["trails", "Trails"], ["ids", "IDs"], ["vectors", "Direction"], ["speed", "Speed"], ["grid", "Grid"]])}</div>
+        <div class="row" style="margin-top:6px"><label>History <input type="range" id="trailSec" min="0.5" max="10" step="0.5" value="${S.trailSec}"> <span class="num">${S.trailSec.toFixed(1)} s</span></label></div>
+        <div class="row" style="margin-top:6px"><label>Heatmap <select id="heat"><option value="off">off</option><option value="sel">selected player</option>${groups.map(k => `<option value="${k}">${k.replace("group_", "team ")}</option>`).join("")}</select></label></div></div>
+      <div class="card"><h3>Visibility</h3><div class="row" id="chips">${chips()}</div></div>`;
+    $("#heat").value = S.heat;
+  } else {
+    el.innerHTML = `<div class="card"><h3>Frame ${D.frames[fi]}</h3><div class="kv">
+        <span>calibration</span><span>${D.frame.h[fi] ? "yes" : "none"}</span>
+        <span>from keyframe</span><span>${kd ?? "–"}${D.keyframes[fi] ? " (key)" : ""}</span>
+        <span>line error</span><span style="color:${le > D.max_line_error_px ? "#c4584f" : "inherit"}">${fmt(le, 1, " px")}</span>
+        <span>gate</span><span>${D.max_line_error_px} px</span>
+        <span>ok / unrel.</span><span>${flagCounts[0]} / ${flagCounts[1]}</span>
+        <span>uncal. / interp.</span><span>${flagCounts[2]} / ${interp}</span></div></div>
+      <div class="card"><h3>Selected row${S.sel === null ? "" : " · #" + S.sel}</h3>${i === undefined ? `<div class="muted">${S.sel === null ? "Click a player to inspect its row." : "No row at this frame."}</div>` : `<div class="kv">
+        <span>raw x, y</span><span>${fmt(R.rx[i], 2)}, ${fmt(R.ry[i], 2)}</span>
+        <span>filtered</span><span>${fmt(R.x[i], 2)}, ${fmt(R.y[i], 2)}</span>
+        <span>Δ raw</span><span>${R.rx[i] === null || R.x[i] === null ? "–" : Math.hypot(R.rx[i] - R.x[i], R.ry[i] - R.y[i]).toFixed(2) + " m"}</span>
+        <span>est. error</span><span>${fmt(R.e[i], 2, " m")}</span>
+        <span>confidence</span><span>${fmt(R.c[i], 2)}</span>
+        <span>flag</span><span>${["ok", "unreliable", "uncalibrated"][R.q[i]]}</span>
+        <span>source</span><span>${R.o[i] ? "interpolated" : "observed"}</span>
+        <span>segment</span><span>${R.s[i] >= 0 ? R.s[i] : "none"}</span></div>`}</div>
+      <div class="card"><h3>Layers</h3><div class="row">${toggles([["boxes", "Boxes"], ["pitch", "Pitch lines"], ["raw", "Raw positions"], ["trails", "Trails"], ["vectors", "Direction"], ["speed", "Speed"], ["grid", "Grid"]])}</div>
+        <div class="row" style="margin-top:8px"><span class="muted">Red: rejected or unreliable. Dashed: interpolated. Square: raw projection.</span></div></div>`;
+  }
+  el.querySelectorAll("input[data-k]").forEach(c => c.onchange = () => { S[c.dataset.k] = c.checked; draw(); });
+  el.querySelectorAll(".chip").forEach(c => c.onclick = () => { const k = c.dataset.g; S.hidden.has(k) ? S.hidden.delete(k) : S.hidden.add(k); draw(); });
+  const ts = $("#trailSec"); if (ts) ts.oninput = () => { S.trailSec = +ts.value; ts.nextElementSibling.textContent = S.trailSec.toFixed(1) + " s"; drawViews(); };
+  const hm = $("#heat"); if (hm) hm.onchange = () => { S.heat = hm.value; drawViews(); };
+}
+
+// ---------- frame loop -----------------------------------------------------
+function readout() {
+  $("#readout").innerHTML = `<b>${time(S.frame)}</b> · frame <b>${D.frames[S.frame]}</b>`;
+  const le = D.frame.le[S.frame], hasH = !!D.frame.h[S.frame];
+  const state = !hasH ? ["#c4584f", "uncalibrated"] : le === null ? ["#8b949d", "not checked"] : le > D.max_line_error_px ? ["#c4584f", "calibration failed"] : le > 4 ? ["#c99a45", "calibration fair"] : ["#5f8f86", "calibration good"];
+  $("#status").innerHTML = `<span class="badge"><span class="dot" style="background:${state[0]}"></span>${state[1]}${le === null ? "" : ` · ${le.toFixed(1)} px`}</span><span class="num">${byFrame[S.frame].filter(i => R.q[i] === 0).length} trusted</span>`;
+  $("#pmeta").textContent = `${D.width}×${D.height} · ${FPS.toFixed(2)} fps`;
+  $("#bmeta").textContent = D.bounds ? `${L} × ${W} ${D.units}` : "";
+}
+function drawViews() { drawPerspective(); drawBirdsEye(); }
+let lastInspector = -1;
+function draw() { drawViews(); drawTimeline(); readout(); if (!S.playing || lastInspector !== S.sel) { inspector(); lastInspector = S.sel; } }
+function drawFrame() {  // during playback: canvases and readouts only, no DOM rebuild
+  drawViews(); drawTimeline(); readout();
+}
+function setFrame(k, seek = true) {
+  S.frame = Math.max(0, Math.min(F - 1, k));
+  if (seek && hasVideo) video.currentTime = (D.frames[S.frame] + 0.5) / FPS;
+  S.playing ? drawFrame() : draw();
+}
+
+let clock = null;
+function play(on) {
+  S.playing = on;
+  $("#play").textContent = on ? "❚❚" : "▶︎";
+  $("#play").setAttribute("aria-label", on ? "Pause" : "Play");
+  if (hasVideo) {
+    if (on) { if (S.frame >= F - 1) setFrame(0); video.play(); } else { video.pause(); draw(); }
+  } else if (on) {
+    let t0 = null;
+    const tick = now => {
+      if (!S.playing) return;
+      if (t0 === null) t0 = now - D.frames[S.frame] / FPS * 1000 / video.playbackRate;
+      const n = Math.floor((now - t0) / 1000 * FPS * (+$("#speed").value));
+      const k = indexOfVideoFrame(n);
+      if (k >= F - 1) { setFrame(F - 1, false); play(false); return; }
+      if (k !== S.frame) setFrame(k, false);
+      clock = requestAnimationFrame(tick);
+    };
+    clock = requestAnimationFrame(tick);
+  } else { cancelAnimationFrame(clock); draw(); }
+}
+if (hasVideo) {
+  const onVideoFrame = (_, meta) => {  // exact frame shown, not the coarse currentTime
+    const k = indexOfVideoFrame(Math.round(meta.mediaTime * FPS));
+    if (k !== S.frame) { S.frame = k; drawFrame(); }
+    video.requestVideoFrameCallback(onVideoFrame);
+  };
+  if ("requestVideoFrameCallback" in video) video.requestVideoFrameCallback(onVideoFrame);
+  else video.addEventListener("timeupdate", () => { const k = indexOfVideoFrame(Math.floor(video.currentTime * FPS)); if (k !== S.frame) { S.frame = k; drawFrame(); } });
+  video.addEventListener("ended", () => play(false));
+}
+
+// ---------- interaction ----------------------------------------------------
+$("#play").onclick = () => play(!S.playing);
+$("#prev").onclick = () => { play(false); setFrame(S.frame - 1); };
+$("#next").onclick = () => { play(false); setFrame(S.frame + 1); };
+$("#speed").onchange = e => { video.playbackRate = +e.target.value; };
+function seekFromTimeline(e) { const r = tl.getBoundingClientRect(); setFrame(Math.floor(((e.clientX - r.left) / r.width) * F)); }
+tl.addEventListener("pointerdown", e => { tl.setPointerCapture(e.pointerId); const was = S.playing; play(false); seekFromTimeline(e); tl.onpointermove = seekFromTimeline; tl.onpointerup = () => { tl.onpointermove = null; if (was) play(true); }; });
+$("#modes").addEventListener("click", e => { const m = e.target.dataset.m; if (m) setMode(m); });
+function setMode(m) {
+  Object.assign(S, MODES[m], { mode: m });
+  document.querySelectorAll("#modes button").forEach(b => { b.classList.toggle("on", b.dataset.m === m); b.setAttribute("aria-selected", b.dataset.m === m); });
+  draw();
+}
+function pick(list, x, y, radius) {
+  let best = null, bd = radius;
+  for (const [t, px, py] of list) { const d = Math.hypot(px - x, py - y); if (d < bd) { bd = d; best = t; } }
+  return best;
+}
+bc.addEventListener("click", e => {
+  if (dragMoved) return;
+  const r = bc.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  const list = rowsNow().filter(i => R.x[i] !== null && !isBall(R.t[i])).map(i => [R.t[i], bx(R.x[i]), by(R.y[i])]);
+  S.sel = pick(list, x, y, Math.max(12, S.view.s)); draw();
+});
+pc.addEventListener("click", e => {
+  const r = pc.getBoundingClientRect(), x = (e.clientX - r.left) / pScale, y = (e.clientY - r.top) / pScale;
+  const list = rowsNow().filter(i => R.ix[i] !== null && !isBall(R.t[i])).map(i => [R.t[i], R.ix[i], (R.b2[i] + R.iy[i]) / 2]);
+  S.sel = pick(list, x, y, 25 / pScale); draw();
+});
+bc.addEventListener("wheel", e => {
+  e.preventDefault();
+  const r = bc.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, k = Math.exp(-e.deltaY * 0.0015);
+  const v = S.view, s = Math.max(2, Math.min(80, v.s * k)), f = s / v.s;
+  S.view = { s, ox: x - (x - v.ox) * f, oy: y - (y - v.oy) * f, fit: false }; drawBirdsEye();
+}, { passive: false });
+let drag = null, dragMoved = false;
+bc.addEventListener("pointerdown", e => { drag = { x: e.clientX, y: e.clientY, ox: S.view.ox, oy: S.view.oy }; dragMoved = false; bc.setPointerCapture(e.pointerId); });
+bc.addEventListener("pointermove", e => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  if (Math.abs(dx) + Math.abs(dy) > 3) { dragMoved = true; bc.classList.add("drag"); }
+  if (dragMoved) { S.view = { ...S.view, ox: drag.ox + dx, oy: drag.oy + dy, fit: false }; drawBirdsEye(); }
+});
+bc.addEventListener("pointerup", () => { drag = null; bc.classList.remove("drag"); setTimeout(() => dragMoved = false, 0); });
+bc.addEventListener("dblclick", () => { fitView(); drawBirdsEye(); });
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+  const step = e.shiftKey ? Math.round(FPS) : 1;
+  const keys = {
+    " ": () => play(!S.playing), ArrowLeft: () => { play(false); setFrame(S.frame - step); }, ArrowRight: () => { play(false); setFrame(S.frame + step); },
+    Home: () => setFrame(0), End: () => setFrame(F - 1), "1": () => setMode("presentation"), "2": () => setMode("analysis"), "3": () => setMode("debug"),
+    Escape: () => { S.sel = null; draw(); }, t: () => { S.trails = !S.trails; draw(); }, g: () => { S.grid = !S.grid; draw(); }, v: () => { S.vectors = !S.vectors; draw(); },
+  };
+  if (keys[e.key]) { e.preventDefault(); keys[e.key](); }
+});
+document.querySelector('#modes [data-m="analysis"]').classList.add("on");
+layout();
+new ResizeObserver(() => { tlImage = null; layout(); }).observe(document.body);
+</script>
+</body>
+</html>

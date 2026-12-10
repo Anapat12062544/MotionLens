@@ -1,0 +1,112 @@
+"""Trajectory engineering, ground contact, calibration check and overlay masking."""
+
+import cv2
+import numpy as np
+import polars as pl
+
+from motionlens import calibrate, football, trajectory
+from motionlens.camera import static_mask
+from motionlens.config import Config
+from motionlens.geometry import steady_contact
+from motionlens.schema import OBSERVATION_SCHEMA, validate
+
+FPS = 25.0
+
+
+def _track(xy: np.ndarray, frames: np.ndarray) -> pl.DataFrame:
+    n = len(frames)
+    rows = {c: [None] * n for c in OBSERVATION_SCHEMA}
+    rows |= {
+        "video_id": ["v"] * n, "scene_id": [0] * n, "frame_id": frames,
+        "timestamp_ms": frames * 1000 / FPS, "track_id": [1] * n, "entity_class": ["person"] * n,
+        "bbox_x1": [0.0] * n, "bbox_y1": [0.0] * n, "bbox_x2": [1.0] * n, "bbox_y2": [2.0] * n,
+        "detection_confidence": [0.9] * n, "image_x": [0.5] * n, "image_y": [2.0] * n,
+        "world_x": xy[:, 0], "world_y": xy[:, 1], "world_x_raw": xy[:, 0], "world_y_raw": xy[:, 1],
+        "calibration_id": ["c"] * n, "position_source": ["observed"] * n, "quality_flag": ["ok"] * n,
+    }  # fmt: skip
+    return pl.DataFrame(rows, schema=OBSERVATION_SCHEMA)
+
+
+def test_switch_gap_and_outlier_are_handled_not_smoothed_over():
+    rng = np.random.default_rng(0)
+    f = np.arange(200)
+    truth = np.c_[10 + 4 * f / FPS, np.full(200, 30.0)]  # 4 m/s along x
+    truth[120:] += [0, 15]  # from frame 120 the id follows another player, 15 m away
+    xy = truth + rng.normal(0, 0.1, truth.shape)
+    xy[50] += [6, 6]  # one glitched box
+    keep = (f < 70) | (f >= 76)  # short occlusion: 6 frames
+    keep &= (f < 150) | (f >= 190)  # long occlusion: 40 frames
+    out = trajectory.build(_track(xy[keep], f[keep]), Config(), FPS)
+    validate(out)
+    seg = out.drop_nulls("segment_id")
+
+    # Never one trajectory across the switch or the long gap.
+    for _, s in seg.group_by("segment_id"):
+        fr = s["frame_id"].to_numpy()
+        assert (fr < 120).all() or (fr >= 120).all()
+        assert (fr < 150).all() or (fr >= 190).all()
+    # The short gap is filled and labelled, the long one is not.
+    inter = out.filter(pl.col("position_source") == "interpolated")["frame_id"].to_list()
+    assert set(range(70, 76)) <= set(inter) and not set(range(151, 189)) & set(inter)
+    # The glitch is rejected (raw kept) and does not bend the trajectory.
+    glitch = out.filter(pl.col("frame_id") == 50).row(0, named=True)
+    assert glitch["quality_flag"] == "unreliable" and glitch["segment_id"] is None
+    near = seg.filter(pl.col("frame_id").is_between(45, 55))
+    assert np.abs(near["world_y"].to_numpy() - 30).max() < 0.3
+    # Speed comes from the filtered positions: about 4 m/s, not the noise.
+    v = seg.filter(pl.col("frame_id").is_between(10, 110))["velocity"].to_numpy()
+    assert abs(np.median(v) - 4) < 0.3 and v.max() < 6
+
+
+def test_standing_still_reads_as_still():
+    rng = np.random.default_rng(1)
+    f = np.arange(100)
+    xy = np.c_[np.full(100, 20.0), np.full(100, 40.0)] + rng.normal(0, [0.1, 0.4], (100, 2))
+    out = trajectory.build(_track(xy, f), Config(), FPS)
+    assert out["velocity"].median() < 0.3
+    assert out.select(pl.col("world_x").std() + pl.col("world_y").std()).item() < 0.15
+
+
+def test_steady_contact_ignores_a_swinging_bottom_edge():
+    n = 60
+    y2 = 100 + np.random.default_rng(0).uniform(-4, 4, n)  # legs: bottom edge jumps about
+    df = pl.DataFrame({
+        "track_id": [1] * n, "frame_id": np.arange(n),
+        "bbox_x1": [10.0] * n, "bbox_x2": [20.0] * n, "bbox_y1": [70.0] * n, "bbox_y2": y2,
+    }).with_columns(pl.col("^bbox_.*$").cast(pl.Float32))  # fmt: skip
+    out = steady_contact(df, frame_height=360)
+    assert out["image_y"].std() < 0.6 * float(np.std(y2))  # a running median of 9 frames
+
+
+def test_line_check_catches_a_drifted_calibration():
+    # A synthetic pitch seen by a known camera: the right homography scores a
+    # few pixels, one shifted by 3 m scores beyond the default gate.
+    size = (960, 540)
+    world = np.float32([[30, 66], [75, 66], [70, 2], [35, 2]])
+    image = np.float32([[0, 0], [960, 0], [960, 540], [0, 540]])
+    W2I = cv2.getPerspectiveTransform(world, image)
+    px = np.diag([1 / 10, 1 / 10, 1.0])  # field drawing: 10 px per metre
+    field = np.full((681, 1051, 3), (40, 130, 40), np.uint8)
+    for m in football.markings():
+        cv2.polylines(field, [(m * 10).astype(np.int32)], False, (255, 255, 255), 3)
+    frame = cv2.warpPerspective(field, W2I @ px, size)
+    bins, mask = calibrate.line_map(frame)
+    H = np.linalg.inv(W2I)
+    good = calibrate.line_error(H, bins, mask, football.markings())
+    shifted = np.array([[1, 0, 3.0], [0, 1, 0], [0, 0, 1]]) @ H
+    bad = calibrate.line_error(shifted, bins, mask, football.markings())
+    assert good < 2.0 and bad > Config().max_line_error_px
+
+
+def test_static_overlay_is_masked(tmp_path):
+    rng = np.random.default_rng(0)
+    texture = rng.integers(0, 255, (240, 800), dtype=np.uint8)
+    video = tmp_path / "pan.mp4"
+    writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"mp4v"), 25, (320, 240))
+    for i in range(60):
+        frame = cv2.cvtColor(texture[:, i * 5 : i * 5 + 320], cv2.COLOR_GRAY2BGR)
+        cv2.rectangle(frame, (10, 10), (80, 40), (255, 255, 255), -1)  # score bug
+        writer.write(frame)
+    writer.release()
+    mask = static_mask(video)
+    assert mask is not None and mask[25, 45] and not mask[150, 200]

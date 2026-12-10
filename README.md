@@ -1,7 +1,7 @@
 # MotionLens — From Pixels to Patterns
 
 Turns video into structured spatiotemporal data: detect entities, track them, project
-them onto a top-down ground plane, and analyse how they move. American football
+them onto a top-down ground plane, and analyse how they move. Football (soccer)
 broadcast footage is the reference case; the core knows nothing about football.
 
 **Status.** Every stage runs end to end and is tested against a synthetic clip with
@@ -46,22 +46,30 @@ Open `data/bronze/play01/annotated.mp4` and check that players keep their IDs.
 annotate it:
 
 ```bash
-uv run motionlens annotate clips/play01.mp4 --frame 0 --units yards --bounds 0 0 120 53.33
+uv run motionlens annotate clips/play01.mp4 --frame 0 --units metres --bounds 0 0 105 68
 ```
 
-A window opens. Click 6 or more landmarks you can place on the field (yard line ×
-sideline, yard line × hash mark), spread out and not all on one line. `u` undoes a
+A window opens. Click 6 or more landmarks you can place on the pitch (line
+intersections, penalty-area corners, spots), spread out and not all on one line. `u` undoes a
 click, **Enter** finishes. Then type each point's field position in the terminal as
 `x y`:
 
 | Landmark | x | y |
 |---|---|---|
-| Goal lines | 10 and 110 | |
-| A yard line marked "30" on the low-x half | 40 | |
-| A yard line marked "30" on the high-x half | 80 | |
-| Near sideline / far sideline | | 0 / 53.33 |
-| Hash marks, NFL | | 23.58 and 29.75 |
-| Hash marks, college | | 20 and 33.33 |
+| Corners | 0 or 105 | 0 or 68 |
+| Halfway line × touchlines | 52.5 | 0 and 68 |
+| Centre spot | 52.5 | 34 |
+| Centre circle × halfway line | 52.5 | 24.85 and 43.15 |
+| Penalty-area corners | 16.5 or 88.5 | 13.84 and 54.16 |
+| Penalty area × goal line | 0 or 105 | 13.84 and 54.16 |
+| Goal-area corners | 5.5 or 99.5 | 24.84 and 43.16 |
+| Penalty spots | 11 or 94 | 34 |
+| Goalposts | 0 or 105 | 30.34 and 37.66 |
+
+These assume a 105 × 68 m pitch, in metres, with the origin at the near-side corner
+on the low-x end. Pitches differ in size; the markings (penalty area, goal area,
+centre circle) do not. If you know the real size, pass it in `--bounds` and shift
+the coordinates to match.
 
 If the camera moves, annotate more frames the same way (`--frame 150`, `--frame 300`,
 …). Positions between two annotated frames are carried by measured camera motion and
@@ -77,6 +85,13 @@ uv run motionlens --config configs/default.yaml silver play01
 If it says a keyframe was rejected, the clicks or typed coordinates for that frame
 disagree with each other: re-annotate that frame.
 
+How many keyframes: camera motion is measured frame to frame and drifts. On 360p
+broadcast footage it drifted 12–14 px over 130 frames, so annotate a keyframe
+every 2–3 seconds of panning, plus the first and last frame. Open the dashboard in
+**Debug** mode to check: the pitch lines are drawn through each frame's
+calibration and must sit on the painted lines. The timeline's colour strip shows
+the per-frame check (teal good, amber fair, red failed).
+
 **Step 4 — analytics.**
 
 ```bash
@@ -88,6 +103,13 @@ uv run motionlens --config configs/default.yaml gold play01
 ```bash
 uv run motionlens dashboard
 ```
+
+Left: the footage with ground ellipses and ID tags. Right: the pitch from above,
+to scale. Both play in sync in the browser (Space, ←/→, Shift+←/→ for 1 s). Three
+modes: **Presentation** (clean), **Analysis** (select a player: speed, distance,
+nearest team-mate and opponent, trails, heatmaps, team visibility), **Debug**
+(boxes and confidence, pitch lines through the calibration, raw vs filtered
+positions, quality flags, segments).
 
 ## What you get
 
@@ -101,13 +123,13 @@ data/
   silver/<video_id>/  observations.parquet   + world_x/y, group_id, velocity, quality_flag
                       run.json               quality summary
   gold/<video_id>/    track_summary, occupancy, proximity, group_shape, zone_events
-                      + formation, routes, separation   (domain: football)
+                      + formation, separation           (domain: football)
 ```
 
 Query anything with DuckDB:
 
 ```bash
-uv run python -c "import duckdb; duckdb.sql(\"select track_id, group_id, round(distance,1) yards, round(max_speed,1) top_speed from 'data/gold/demo/track_summary.parquet' order by distance desc\").show()"
+uv run python -c "import duckdb; duckdb.sql(\"select track_id, group_id, round(distance,1) metres, round(max_speed,1) top_speed from 'data/gold/demo/track_summary.parquet' order by distance desc\").show()"
 ```
 
 ## Reading the data
@@ -117,20 +139,33 @@ uv run python -c "import duckdb; duckdb.sql(\"select track_id, group_id, round(d
   failed a check (far from a keyframe, outside the field, implausible speed, airborne
   ball); `uncalibrated` = no position. Analytics use `ok` rows only.
 - **`position_source`**: `observed` or `interpolated`. Interpolated rows have no box.
-- **`world_x/y`** are smoothed; **`world_x_raw/y_raw`** are the direct projection.
-- **`reprojection_error`**: between two keyframes it is how much the two disagree
-  about that position; with one keyframe it is that keyframe's landmark fit error.
+- **`world_x/y`** are filtered (Kalman + RTS smoother); **`world_x_raw/y_raw`** are
+  the direct projection, never modified.
+- **`segment_id`**: one continuous stretch of a track. A tracking gap longer than
+  `max_gap_frames`, or a run of positions the motion model cannot explain (the
+  tracker handed the id to someone else), starts a new segment. Never draw or
+  measure across segments. Short gaps inside a segment are filled with
+  `interpolated` rows; long gaps are left empty.
+- **`reprojection_error`**: the estimated position error in world units. Between
+  two keyframes it is how much the two carried calibrations disagree, weighted
+  towards the nearer one; carried from one keyframe only it grows by
+  `drift_per_frame` per frame. Frames whose pitch markings miss the painted lines
+  by more than `max_line_error_px` are `unreliable` whatever the estimate says.
 - **`group_id`** comes from jersey-colour clustering. Referees land in a team.
 
 ## Known limits
 
-- Pretrained YOLO knows `person` and `sports ball` only. Referees are `person`; a
-  football is rarely found. Custom weights: set `weights:` to your `.pt` file.
-- Ground position is the bottom centre of the box: wrong for diving or half-hidden players.
+- Pretrained YOLO knows `person` and `sports ball` only. Referees are `person`; the
+  ball is rarely found. Custom weights: set `weights:` to your `.pt` file.
+- Ground position is the top of the box plus the track's running median box height
+  (steadier than the bottom edge, which swings with the legs): still wrong for
+  diving or falling players for a few frames.
 - Lens distortion is ignored.
-- Team colour clustering is naive; snap and line-of-scrimmage are estimates.
-- In the dashboard's perspective view, trails are past image positions; with a
-  moving camera they include the camera's motion. The bird's-eye trails do not.
+- Team colour clustering is naive; formation lines are an estimate that counts the
+  goalkeeper and reads low x to high x (attacking direction is unknown).
+- The calibration check needs visible field lines; at 360p distant lines are too
+  thin to find, so it gates gross failures (over 8 px) rather than measuring error.
+- The dashboard inlines the clip and all rows: fine for clips of a few minutes.
 
 ## Development
 

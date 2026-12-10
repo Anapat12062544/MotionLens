@@ -3,7 +3,7 @@ import pytest
 
 from motionlens.geometry import fit_homography, ground_contact, project
 
-# A plausible broadcast-style view of a 120 x 53.33 yd field (image -> world).
+# A plausible broadcast-style view of a 105 x 68 m pitch (image -> world).
 H_TRUE = np.linalg.inv(
     np.array([[9.0, -4.0, 300.0], [0.5, -6.0, 700.0], [0.0, -0.004, 1.0]])
 )
@@ -11,7 +11,7 @@ H_TRUE = np.linalg.inv(
 
 def _landmarks():
     world = np.array(
-        [[x, y] for x in (10, 30, 50, 70, 90, 110) for y in (0, 23.58, 53.33)], dtype=float
+        [[x, y] for x in (0, 16.5, 35, 70, 88.5, 105) for y in (0, 34, 68)], dtype=float
     )
     image = project(np.linalg.inv(H_TRUE), world)
     return image, world
@@ -31,9 +31,9 @@ def test_fit_recovers_known_homography_and_field_dimensions():
     image, world = _landmarks()
     H, rmse, inliers = fit_homography(image, world)
     assert rmse < 1e-4 and inliers.all()
-    # An unseen point: the far corner of the field must land at (120, 53.33).
-    corner = project(np.linalg.inv(H_TRUE), [[120.0, 53.33]])
-    assert np.allclose(project(H, corner), [[120.0, 53.33]], atol=1e-4)
+    # An unseen point: the centre spot must land at (52.5, 34).
+    spot = project(np.linalg.inv(H_TRUE), [[52.5, 34.0]])
+    assert np.allclose(project(H, spot), [[52.5, 34.0]], atol=1e-4)
 
 
 def test_ransac_rejects_a_bad_landmark():

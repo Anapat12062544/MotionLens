@@ -12,19 +12,25 @@ track.py   detect + track             boxes, class, confidence, track_id
    ▼
 BRONZE     observations · camera_motion · appearance
    │
-   │  calibrate.py   keyframe fits, carried between keyframes by camera motion
+   │  geometry.steady_contact()  ground contact = box top + running median height
+   │  calibrate.py   keyframe fits, carried between keyframes by camera motion;
+   │                 each frame checked against the field markings
    │                 → world_x/y, reprojection_error, quality_flag
    │  stages.assign_groups()  colour k-means → group_id
-   │  trajectory.py  gap filling, smoothing, velocity, acceleration, direction
+   │  trajectory.py  outlier gate → segments → Kalman/RTS filter → short-gap fill
+   │                 → velocity, acceleration, direction (from timestamps)
    ▼
 SILVER     observations (same schema, spatial + kinematic columns filled)
+           calibration.parquet: per-frame homography, keyframe distance, line check
    │
    │  analytics.py   track_summary, occupancy, proximity, group_shape, zone_events
-   │  football.py    snap, formation, routes, separation
+   │  football.py    formation, separation, pitch zones (soccer)
    ▼
 GOLD       one Parquet per analysis
    ▼
-dashboard.py   perspective view + bird's-eye view at one frame
+viewer.py      precomputes one video's rows, homographies, markings → JSON
+viewer.html    client-side player: <video> + two canvases, three modes
+dashboard.py   Streamlit host: picks the video, embeds the viewer
 ```
 
 Each stage reads the previous stage's Parquet and writes its own. Stages do not
@@ -79,23 +85,55 @@ Layout on disk: `data/<layer>/<video_id>/…`, queried with DuckDB globs
 3. Each keyframe's homography is carried forward and backward through the measured
    camera motion, never across a scene change.
 4. A frame between two keyframes gets both carried homographies. The position is
-   their distance-weighted blend; their disagreement is the row's
-   `reprojection_error`. That is a per-row error estimate that needs no ground truth.
-5. A row is `ok` only if the error is within `max_reprojection_error`, the nearest
-   keyframe is within `max_propagate_frames`, the point is inside the bounds plus
-   margin, and the class is not airborne. Otherwise it is `unreliable`: the
-   coordinate is kept for inspection but excluded from trajectories and analytics.
+   their distance-weighted blend; their disagreement, weighted towards the nearer
+   keyframe, is the row's `reprojection_error`. Carried from one keyframe only,
+   the error grows by `drift_per_frame` per frame: drift is unmeasured there, so
+   it is assumed, never taken as zero.
+5. Each frame's homography is checked against the field markings the domain
+   provides (`football.markings`): projected markings are compared with detected
+   line pixels of the same orientation. Over `max_line_error_px` the frame is
+   unreliable. It is a gate, not a measure: at low resolution distant lines are
+   not detected, which leaves a floor of a few pixels even on a perfect fit.
+6. A row is `ok` only if the error is within `max_reprojection_error`, the nearest
+   keyframe is within `max_propagate_frames`, the frame passes the line check, the
+   point is inside the bounds plus margin, and the class is not airborne.
+   Otherwise it is `unreliable`: kept for inspection, excluded from trajectories
+   and analytics.
+
+Camera motion masks static broadcast graphics (score bug, logo): pixels that
+never change while the picture moves (`camera.static_mask`). Their features said
+"no motion" and halved the measured pan; masking them cut the drift between two
+keyframes 130 frames apart from 25 px to 14 px.
+
+Line-locking the homography onto the markings every frame (refining instead of
+checking) was built and dropped: at 360p it latched onto the wrong parallel line
+often enough to make positions worse. See `docs/spatial-audit.md`.
+
+## Trajectories
+
+Per track: rows the calibration trusts → a constant-velocity Kalman filter gates
+each position (chi-square, 99.9 %) against the prediction → an isolated miss is
+rejected (flagged, raw kept); `switch_frames` misses in a row end the segment and
+start a new one (the id now follows someone else); a gap over `max_gap_frames`
+also ends it → each segment is filtered by Kalman + RTS smoother on its frame
+grid, with each measurement's noise projected from `contact_noise_px` through the
+local homography (depth is noisier than width) → frames missing inside a segment
+get `interpolated` rows → velocity and direction come from the filter state,
+acceleration from the filtered speed over timestamps.
+
+Savitzky–Golay (`smoother: savgol`) and no filter (`none`) remain for comparison;
+`scripts/benchmark.py` scores all three against simulated truth.
 
 More decisions:
 
 | Decision | Why | Cost / when to revisit |
 |---|---|---|
 | **Detector is a function** `(frame_id, image) → boxes, ids, classes, confidences` | Two implementations exist: YOLO, and the synthetic ground-truth one used by tests and the demo | — |
-| **Camera motion from LK-tracked corners**, not a learned field model | No training data needed; works on any textured ground plane | Drifts over long pans and is fooled by large static overlays; keyframes bound the drift |
-| **Savitzky–Golay smoothing** | One SciPy call, no motion model to tune | A Kalman filter would handle uneven sampling and uncertainty better |
+| **Camera motion from LK-tracked corners**, not a learned field model | No training data needed; works on any textured ground plane | Drifts about 0.1 px per frame on 360p broadcast footage; keyframes bound it, the line check catches gross failures |
+| **Kalman + RTS smoother** (Savitzky–Golay kept as an option) | Uses each row's own noise, gates outliers, splits identity switches, gives velocity from the state; on simulated truth it cut position error 0.32 → 0.09 m and speed error 2.3 → 0.3 m/s | Constant-velocity model: `motion_noise` trades lag at sharp cuts against stillness when standing |
 | **Teams by k-means on torso colour** | No model, no labels | Referees and occluded jerseys are misassigned |
 | **Synthetic clip as the test fixture** | The only way to assert positional accuracy without labelled footage | It flatters every stage; see roadmap |
-| **Streamlit reruns the script per frame** for playback | Simplest synchronised two-view player | ~10 fps playback; pre-render if smoother video is needed |
+| **Client-side viewer inside Streamlit** (`viewer.html` in `components.html`) | Playback no longer reruns the script (the old loop slept 80 ms and redrew everything per frame); drawing both views takes about 0.5 ms per frame; Streamlit stays as the host, so no new framework | The clip and rows are inlined: fine for minutes, not a full match. Serve video with range requests and page rows by time when that matters |
 
 ## Evaluation criteria
 
@@ -109,8 +147,8 @@ need ground truth are blocked until a clip is annotated; none will be reported b
 | Tracking | ID switches, IDF1, HOTA | TrackEval on a MOT-format annotated clip | yes (boxes + IDs) |
 | Tracking (proxy) | tracks per clip vs. entities on screen, median track length | DuckDB over bronze | no |
 | Calibration | reprojection RMSE (world units) | `fit_homography` over inliers, plus error on held-out landmarks | no (landmarks) |
-| Spatial accuracy | error at known field points; yard-line spacing after projection | project landmarks not used in the fit | no (landmarks) |
+| Spatial accuracy | error at known field points; known distances (penalty-area depth 16.5 m) after projection | project landmarks not used in the fit | no (landmarks) |
 | Trajectory | missing-observation rate, interpolated share per track | `silver/run.json`, `gold/track_summary.parquet` (already recorded) | no |
-| Trajectory (sanity) | share of samples above a physical speed limit | flag speeds above ~11 yd/s (≈ 10 m/s) | no |
+| Trajectory (sanity) | share of samples above a physical speed limit | flag speeds above ~12 m/s | no |
 | Performance | frames per second | `run.json`, already recorded | no |
 | Performance | peak memory | `/usr/bin/time -l uv run motionlens …` | no |

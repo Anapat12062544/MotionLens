@@ -9,6 +9,7 @@ import json
 import logging
 from pathlib import Path
 
+import cv2
 import numpy as np
 import polars as pl
 
@@ -93,19 +94,32 @@ def frame_homographies(motion: pl.DataFrame, fits: dict) -> dict[int, tuple]:
     return {int(f): (fwd[i], bwd[i]) for i, f in enumerate(frame_ids)}
 
 
+def nearest(pair: tuple) -> tuple | None:
+    """Of a (forward, backward) pair, the homography carried from the closer keyframe."""
+    f, b = pair
+    return min((h for h in (f, b) if h), key=lambda h: h[1], default=None)
+
+
 def project_observations(
-    obs: pl.DataFrame, motion: pl.DataFrame, cal: dict, cfg: Config
-) -> pl.DataFrame:
+    obs: pl.DataFrame, homographies: dict, cal: dict, cfg: Config,
+    line_errors: dict[int, float] | None = None,
+) -> pl.DataFrame:  # fmt: skip
     """Fill world_x/y, calibration_id, reprojection_error and quality_flag.
 
-    When a frame sits between two keyframes, both carried homographies are
-    applied: the position is their distance-weighted blend and their
-    disagreement is the row's reprojection_error. With one keyframe only, the
-    error is that keyframe's own fit error.
+    reprojection_error is the row's estimated position error in world units:
+    - between two keyframes, the disagreement of the two carried homographies
+      (the position is their distance-weighted blend);
+    - carried from one keyframe only, that keyframe's fit error plus
+      `drift_per_frame` for every frame it was carried (drift is unmeasured
+      there, so it is assumed, never taken as zero);
+    A frame whose field markings miss their lines by more than max_line_error_px
+    (`line_errors`) is flagged unreliable whatever the estimate says: the
+    calibration has visibly failed there. (The check is a gate, not a measure:
+    at low resolution distant lines are too thin to find, which puts a floor of
+    a few pixels under it even on a perfect fit.)
     """
-    homographies = frame_homographies(motion, fit_keyframes(cal, cfg.calibration_max_rmse))
     bounds = cal.get("bounds")
-
+    line_errors = line_errors or {}
     obs = obs.sort("frame_id", "track_id")
     frame_col = obs["frame_id"].to_numpy()
     points = obs.select("image_x", "image_y").to_numpy().astype(float)
@@ -114,10 +128,12 @@ def project_observations(
     world = np.full((n, 2), np.nan)
     error = np.full(n, np.nan)
     flag = np.full(n, "uncalibrated", dtype=object)
+    noise = np.full((n, 3), np.nan)
 
     starts = np.flatnonzero(np.r_[True, frame_col[1:] != frame_col[:-1]]) if n else []
     for rows in np.split(np.arange(n), starts[1:]) if n else []:
-        f, b = homographies.get(int(frame_col[rows[0]]), (None, None))
+        frame = int(frame_col[rows[0]])
+        f, b = homographies.get(frame, (None, None))
         if not (f or b):
             continue
         pts = points[rows]
@@ -125,13 +141,18 @@ def project_observations(
             pf, pb = project(f[0], pts), project(b[0], pts)
             w = b[1] / (f[1] + b[1]) if f[1] + b[1] else 1.0
             p = w * pf + (1 - w) * pb
-            e = np.maximum(np.linalg.norm(pf - pb, axis=1), max(f[2], b[2]))
+            # The blend leans on the nearer keyframe: at a keyframe the far one's
+            # drift does not matter, halfway its whole disagreement might.
+            share = 2 * min(w, 1 - w)
+            e = np.maximum(share * np.linalg.norm(pf - pb, axis=1), max(f[2], b[2]))
             dist = min(f[1], b[1])
         else:
             H, dist, kf_err = f or b
             p = project(H, pts)
-            e = np.full(len(rows), kf_err)
+            e = np.full(len(rows), kf_err + cfg.drift_per_frame * dist)
+        noise[rows] = covariance(nearest((f, b))[0], pts, cfg.contact_noise_px)
         ok = np.isfinite(p).all(axis=1) & (e <= cfg.max_reprojection_error)
+        ok &= line_errors.get(frame, 0.0) <= cfg.max_line_error_px
         ok &= dist <= cfg.max_propagate_frames
         if bounds:
             x1, y1, x2, y2 = bounds
@@ -152,4 +173,133 @@ def project_observations(
         pl.Series("reprojection_error", error).fill_nan(None),
         pl.Series("calibration_id", cal_id.tolist(), dtype=pl.String),
         pl.Series("quality_flag", flag.tolist(), dtype=pl.String),
+        # Measurement covariance for the trajectory stage, which drops these.
+        *(
+            pl.Series(c, noise[:, i]).fill_nan(None)
+            for i, c in enumerate(("_r_xx", "_r_xy", "_r_yy"))
+        ),
     )
+
+
+def covariance(H: np.ndarray, points: np.ndarray, sigma_px: float) -> np.ndarray:
+    """(n, 3) world covariance (xx, xy, yy) of a ground point known to sigma_px in the
+    image: J S J^T with J the homography's local Jacobian. Far from the camera one
+    pixel covers more ground, mostly in depth, so the noise is anisotropic."""
+    p = np.asarray(points, dtype=float).reshape(-1, 2)
+    base = project(H, p)
+    jx, jy = project(H, p + [1, 0]) - base, project(H, p + [0, 1]) - base
+    s2 = sigma_px**2
+    return s2 * np.c_[jx[:, 0] ** 2 + jy[:, 0] ** 2, jx[:, 0] * jx[:, 1] + jy[:, 0] * jy[:, 1],
+                      jx[:, 1] ** 2 + jy[:, 1] ** 2]  # fmt: skip
+
+
+def calibration_table(homographies: dict, line_errors: dict[int, float]) -> pl.DataFrame:
+    """One row per processed frame: the image -> world homography (the blend of the
+    two carried ones between keyframes), how far the nearer one was carried, and
+    the field-marking check."""
+    rows = []
+    for frame, pair in sorted(homographies.items()):
+        h, H = nearest(pair), None
+        if pair[0] and pair[1]:  # the same distance-weighted blend the positions use
+            f, b = pair
+            w = b[1] / (f[1] + b[1]) if f[1] + b[1] else 1.0
+            H = w * f[0] / f[0][2, 2] + (1 - w) * b[0] / b[0][2, 2]
+        elif h is not None:
+            H = h[0]
+        rows.append({
+            "frame_id": frame,
+            "h": None if H is None else (H / H[2, 2]).ravel().tolist(),
+            "frames_from_keyframe": None if h is None else h[1],
+            "two_keyframes": bool(pair[0] and pair[1]),
+            "line_error_px": line_errors.get(frame),
+        })  # fmt: skip
+    return pl.DataFrame(rows, schema={
+        "frame_id": pl.Int64, "h": pl.List(pl.Float64), "frames_from_keyframe": pl.Int64,
+        "two_keyframes": pl.Boolean, "line_error_px": pl.Float64,
+    })  # fmt: skip
+
+
+# --- calibration check against the field markings ---------------------------
+# A homography carried frame to frame with measured camera motion drifts: on a
+# 360p broadcast clip the pitch lines were metres off 60 frames from the only
+# keyframe while every row still claimed that keyframe's 0.3 m fit error. The
+# visible markings measure the actual error of each frame's homography: project
+# them and see how far they land from line pixels running the same way.
+# (Refining the homography onto the lines was tried: at 360p it latched onto
+# wrong lines often enough to make positions worse, so it only measures.)
+
+BINS = 8  # line orientation bins of 22.5 degrees
+
+
+def line_map(image: np.ndarray, boxes: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """(orientation bin of each field-line pixel, 255 elsewhere; field mask) for one frame.
+
+    Line pixels: thin and brighter than the grass around them (top-hat), paler
+    than it (compression leaves broadcast lines greenish, so not grey), and on
+    grass. Entity boxes are masked so white shirts and socks are not lines."""
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    green = cv2.inRange(hsv, (30, 40, 30), (95, 255, 255))
+    k = max(15, image.shape[0] // 24)
+    field = cv2.morphologyEx(green, cv2.MORPH_CLOSE, np.ones((k, k), np.uint8))
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    t = max(5, image.shape[0] // 72) | 1  # a few line widths
+    rect = cv2.getStructuringElement(cv2.MORPH_RECT, (t, t))
+    tophat = cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, rect)
+    sat = cv2.blur(hsv[..., 1], (t * 3, t * 3)).astype(np.int16)
+    lines = (tophat > 25) & (field > 0) & (hsv[..., 1].astype(np.int16) < sat - 12)
+    if boxes is not None:
+        for x1, y1, x2, y2 in np.asarray(boxes).reshape(-1, 4).astype(int):
+            lines[max(y1 - 2, 0) : y2 + 3, max(x1 - 2, 0) : x2 + 3] = False
+    # A line runs across its brightness gradient.
+    soft = cv2.GaussianBlur(tophat.astype(np.float32), (5, 5), 0)
+    gx, gy = cv2.Sobel(soft, cv2.CV_32F, 1, 0), cv2.Sobel(soft, cv2.CV_32F, 0, 1)
+    angle = (np.arctan2(gy, gx) + np.pi / 2) % np.pi
+    bins = np.round(angle / (np.pi / BINS)).astype(np.uint8) % BINS
+    return np.where(lines, bins, 255).astype(np.uint8), field
+
+
+def line_error(
+    H: np.ndarray, bins: np.ndarray, field: np.ndarray, markings: list[np.ndarray],
+    cap_px: float = 20.0,
+) -> float | None:  # fmt: skip
+    """Median px distance from the projected markings to line pixels of the same
+    orientation, over the markings visible on the grass. None if under 40 marking
+    points are visible. A frame is never cleared because its lines could not be
+    seen: if most markings find no line within cap_px, missing ones count as cap_px."""
+    from scipy.ndimage import map_coordinates
+
+    h, w = bins.shape
+    world = np.concatenate(markings)
+    tan = np.concatenate([np.gradient(m, axis=0) for m in markings])
+    M = np.linalg.inv(H)
+    hom = np.c_[world, np.ones(len(world))] @ M.T
+    q = hom[:, :2] / hom[:, 2:3]
+    centre = np.r_[project(H, [[w / 2, h / 2]])[0], 1.0] @ M.T
+    seen = hom[:, 2] * centre[2] > 0  # same side of the camera as what it looks at
+    seen &= (q[:, 0] > 1) & (q[:, 0] < w - 2) & (q[:, 1] > 1) & (q[:, 1] < h - 2)
+    seen[seen] &= field[q[seen, 1].astype(int), q[seen, 0].astype(int)] > 0
+    if seen.sum() < 40:
+        return None
+    q, v = q[seen], project(M, world[seen] + 0.5 * tan[seen]) - q[seen]
+    b = np.round((np.arctan2(v[:, 1], v[:, 0]) % np.pi) / (np.pi / BINS)).astype(int) % BINS
+    d = np.full(len(q), cap_px)
+    for k in np.unique(b):
+        near = np.isin(bins, [(k - 1) % BINS, k, (k + 1) % BINS])
+        dt = cv2.distanceTransform((~near).astype(np.uint8), cv2.DIST_L2, 3)
+        m = b == k
+        d[m] = map_coordinates(dt, [q[m, 1], q[m, 0]], order=1, mode="nearest")
+    # Markings hidden by players or too faint to detect say nothing about the fit.
+    # Score the ones that were found, unless most were not: then the projection
+    # may be off by more than cap_px, so stay pessimistic.
+    found = d < cap_px
+    if found.sum() >= 40 and found.mean() >= 0.5:
+        return float(np.median(d[found]))
+    return float(np.median(np.minimum(d, cap_px)))
+
+
+def metres_per_px(H: np.ndarray, points: np.ndarray) -> np.ndarray:
+    """World distance covered by one pixel at each image point (worst direction)."""
+    p = np.asarray(points, dtype=float).reshape(-1, 2)
+    base = project(H, p)
+    return np.maximum(np.linalg.norm(project(H, p + [1, 0]) - base, axis=1),
+                      np.linalg.norm(project(H, p + [0, 1]) - base, axis=1))  # fmt: skip

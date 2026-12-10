@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 import polars as pl
 
-from motionlens.camera import interframe
+from motionlens.camera import interframe, static_mask
 from motionlens.config import Config
 from motionlens.geometry import ground_contact
 from motionlens.ingest import frames, probe
@@ -83,6 +83,7 @@ def run(video: str | Path, cfg: Config, detect: Detector | None = None) -> Path:
     colours: list[dict] = []
     writer = None
     prev_gray = prev_boxes = None
+    static = static_mask(video)
     scene_id = 0
     start = time.perf_counter()
 
@@ -90,7 +91,7 @@ def run(video: str | Path, cfg: Config, detect: Detector | None = None) -> Path:
         xyxy, ids, classes, confs = detect(frame_id, image)
 
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-        G = None if prev_gray is None else interframe(prev_gray, gray, prev_boxes)
+        G = None if prev_gray is None else interframe(prev_gray, gray, prev_boxes, static)
         if G is None and prev_gray is not None:
             scene_id += 1
         motion.append({

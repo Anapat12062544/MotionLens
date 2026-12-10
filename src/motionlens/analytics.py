@@ -29,8 +29,8 @@ def track_summary(df: pl.DataFrame, clusters: int = 4) -> pl.DataFrame:
             pl.first("world_y").alias("start_y"),
             pl.last("world_x").alias("end_x"),
             pl.last("world_y").alias("end_y"),
-            # ponytail: a track split by a long gap counts the jump as distance.
-            step.sum().alias("distance"),
+            # Only steps inside one trajectory segment: never across a tracking gap.
+            pl.when(pl.col("segment_id").diff() == 0).then(step).sum().alias("distance"),
             pl.mean("velocity").alias("mean_speed"),
             pl.max("velocity").alias("max_speed"),
         )

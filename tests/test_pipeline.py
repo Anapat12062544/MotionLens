@@ -6,7 +6,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from motionlens import stages, track
+from motionlens import football, stages, track
 from motionlens.analytics import trusted
 from motionlens.annotate import save_keyframe
 from motionlens.config import Config
@@ -40,7 +40,7 @@ def test_panning_camera_positions_match_ground_truth(demo):
     assert ok.height > 0.95 * silver.height
     raw = _error(ok.filter(pl.col("position_source") == "observed"), truth,
                  "world_x_raw", "world_y_raw")  # fmt: skip
-    assert np.median(raw) < 0.5 and np.percentile(raw, 95) < 1.5  # yards
+    assert np.median(raw) < 0.5 and np.percentile(raw, 95) < 1.5  # metres
     assert np.percentile(_error(ok, truth), 95) < 1.5  # smoothing does not make it worse
 
 
@@ -67,7 +67,7 @@ def test_speed_matches_ground_truth(demo):
     true_speed = np.linalg.norm(np.gradient(truth, 1 / FPS, axis=0), axis=2)
     moving = trusted(silver).filter(pl.col("frame_id").is_between(50, 100))
     expected = true_speed[moving["frame_id"].to_numpy(), moving["track_id"].to_numpy() - 1]
-    assert np.median(np.abs(moving["velocity"].to_numpy() - expected)) < 0.75  # yd/s
+    assert np.median(np.abs(moving["velocity"].to_numpy() - expected)) < 0.75  # m/s
 
 
 def test_colour_groups_split_the_two_lines(demo):
@@ -86,16 +86,15 @@ def test_gold_tables(demo):
     assert summary["movement_cluster"].n_unique() >= 2
 
     formation = pl.read_parquet(gold / "formation.parquet")
-    assert abs(formation["frame_id"][0] - FPS) <= 6  # the lines start moving at 1 s
-    assert abs(formation["line_of_scrimmage_x"][0] - 55) < 1.5
+    assert formation.height == 12 and formation["group_id"].n_unique() == 2
+    assert all(sum(map(int, s.split("-"))) == 6 for s in formation["shape"])
 
-    # The lines start 10 yd apart and run through each other.
+    # The lines start 10 m apart and run through each other.
     separation = pl.read_parquet(gold / "separation.parquet")
     assert separation.filter(pl.col("frame_id") == 0)["separation"].min() > 8
     assert separation["separation"].min() < 3
     proximity = pl.read_parquet(gold / "proximity.parquet")
     assert proximity.height and proximity["distance"].max() <= 5
-    assert pl.read_parquet(gold / "routes.parquet")["seconds_after_snap"].min() == 0
     assert pl.read_parquet(gold / "occupancy.parquet")["seconds"].sum() > 0
     assert pl.read_parquet(gold / "group_shape.parquet")["group_id"].n_unique() == 2
 
@@ -133,3 +132,28 @@ def test_save_keyframe_replaces_same_frame(tmp_path):
     assert save_keyframe(path, "clip", 7, image, world) < 1e-6
     cal = json.loads(path.read_text())
     assert len(cal["keyframes"]) == 1 and cal["bounds"] == [0, 0, 10, 5]
+
+
+def test_formation_reads_lines_from_depth():
+    xs = [5, 20, 21, 22, 23, 45, 46, 47, 70, 71, 72]  # keeper, 4, 3, 3
+    df = pl.DataFrame({
+        "video_id": "v", "frame_id": 0, "group_id": "a", "quality_flag": "ok",
+        "track_id": range(len(xs)), "world_x": [float(x) for x in xs], "world_y": 34.0,
+    })  # fmt: skip
+    out = football.formation(df, lines=4)
+    assert out["shape"][0] == "1-4-3-3"
+    assert out.sort("track_id")["line"].to_list() == [0, 1, 1, 1, 1, 2, 2, 2, 3, 3, 3]
+
+
+def test_viewer_payload_carries_every_row_and_frame(demo):
+    from motionlens import viewer
+
+    root, _, _, cfg = demo
+    silver = pl.read_parquet(root / "silver" / "demo" / "observations.parquet")  # as on disk now
+    data = viewer.payload(root, "demo", cfg)
+    assert len(data["rows"]["f"]) == silver.height
+    assert len(data["frames"]) == silver["frame_id"].n_unique()
+    assert sum(h is not None for h in data["frame"]["h"]) == len(data["frames"])
+    assert len(data["markings"]) == 20 and len(data["groups"]) == 2
+    page = viewer.page(data, None)
+    assert "/*__DATA__*/" not in page and '"video_id":"demo"' in page

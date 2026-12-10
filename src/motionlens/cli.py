@@ -60,8 +60,11 @@ def main() -> None:
         stages.gold(args.video_id, cfg)
     elif args.command == "dashboard":
         app = Path(__file__).with_name("dashboard.py")
-        subprocess.run([sys.executable, "-m", "streamlit", "run", str(app), "--", str(root)],
-                       check=False)  # fmt: skip
+        theme = ["--theme.base=dark", "--theme.backgroundColor=#141619",
+                 "--theme.secondaryBackgroundColor=#1b1e22", "--theme.primaryColor=#e2b45a",
+                 "--browser.gatherUsageStats=false"]  # fmt: skip
+        subprocess.run([sys.executable, "-m", "streamlit", "run", str(app), *theme, "--",
+                        str(root), args.config or ""], check=False)  # fmt: skip
     elif args.command == "demo":
         from motionlens import stages, track
         from motionlens.synthetic import make_demo

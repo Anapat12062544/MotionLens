@@ -13,6 +13,7 @@ OBSERVATION_SCHEMA: dict[str, pl.DataType] = {
     "frame_id": pl.Int64,
     "timestamp_ms": pl.Float64,
     "track_id": pl.Int64,  # temporary tracker id, not a verified identity
+    "segment_id": pl.Int32,  # continuous stretch of the track; null = not part of a trajectory
     "entity_class": pl.String,
     "group_id": pl.String,  # e.g. team; null until classified
     "bbox_x1": pl.Float32,

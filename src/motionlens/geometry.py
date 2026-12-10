@@ -49,3 +49,35 @@ def fit_homography(
     inliers = mask.ravel().astype(bool) if mask is not None else np.ones(len(src), bool)
     err = np.linalg.norm(project(H, src[inliers]) - dst[inliers], axis=1)
     return H, float(np.sqrt(np.mean(err**2))), inliers
+
+
+def steady_contact(obs, frame_height: int, window: int = 9):
+    """Re-estimate each observation's ground contact (image_x, image_y) from its track.
+
+    The bottom edge of a person box is the noisiest edge: legs swing, feet blur,
+    other players overlap it (on broadcast footage it moved about twice as much
+    frame to frame as the top edge). So the contact is the top edge plus the
+    track's running median box height. Boxes cut by the bottom of the image are
+    left out of that median (their height is wrong) but still get a contact; a
+    box cut at the top keeps its bottom edge. Needs the polars observation frame.
+    """
+    import polars as pl
+
+    height = pl.col("bbox_y2") - pl.col("bbox_y1")
+    cut_bottom = pl.col("bbox_y2") >= frame_height - 2
+    cut_top = pl.col("bbox_y1") <= 1
+    steady = (
+        pl.when(cut_bottom | cut_top).then(None).otherwise(height)
+        .rolling_median(window, min_samples=1, center=True)
+        .over("track_id", order_by="frame_id")
+    )  # fmt: skip
+    return obs.with_columns(steady.alias("_h")).with_columns(
+        pl.col("_h").forward_fill().backward_fill().over("track_id", order_by="frame_id")
+    ).with_columns(
+        ((pl.col("bbox_x1") + pl.col("bbox_x2")) / 2).cast(pl.Float32).alias("image_x"),
+        pl.when(cut_top | pl.col("_h").is_null())
+        .then(pl.col("bbox_y2"))
+        .otherwise(pl.col("bbox_y1") + pl.col("_h"))
+        .cast(pl.Float32)
+        .alias("image_y"),
+    ).drop("_h")

@@ -4,7 +4,10 @@
     {
       "name": "dashboard",
       "runtimeExecutable": "uv",
-      "runtimeArgs": ["run", "streamlit", "run", "src/motionlens/dashboard.py", "--server.port", "8765", "--server.headless", "true", "--", "data"],
+      "runtimeArgs": ["run", "streamlit", "run", "src/motionlens/dashboard.py", "--server.port", "8765", "--server.headless", "true",
+                      "--theme.base=dark", "--theme.backgroundColor=#141619", "--theme.secondaryBackgroundColor=#1b1e22",
+                      "--theme.primaryColor=#e2b45a", "--browser.gatherUsageStats=false",
+                      "--", "data", "configs/default.yaml"],
       "port": 8765
     }
   ]
