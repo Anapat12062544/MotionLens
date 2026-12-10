@@ -620,7 +620,7 @@ function inspector() {
   for (const j of byFrame[fi]) { flagCounts[R.q[j]]++; interp += R.o[j]; }
   const toggles = (list) => list.map(([k, label]) => `<label><input type="checkbox" data-k="${k}" ${S[k] ? "checked" : ""}> ${label}</label>`).join("");
   const sel = S.sel === null ? `<div class="muted">Click a player in either view to select.</div>` : `
-      <div class="big"><span class="dot" style="background:${colourOf(S.sel)}"></span>#${S.sel} <span class="muted" style="font-weight:400">${(T.g || "no team").replace("group_", "team ")}</span></div>
+      <div class="big"><span class="dot" style="background:${colourOf(S.sel)}"></span>#${S.sel} <span class="muted" style="font-weight:400">${(T.g || (T.k && T.k !== "person" ? T.k : "no team")).replace("group_", "team ")}</span></div>
       <div class="kv">
         <span>speed</span><span>${i !== undefined ? fmt(R.v[i], 1, " m/s") : "not seen"}</span>
         <span>accel.</span><span>${i !== undefined ? fmt(R.a[i], 1, " m/s²") : "–"}</span>

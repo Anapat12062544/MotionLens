@@ -123,6 +123,58 @@ def separation(df: pl.DataFrame) -> pl.DataFrame:
     )
 
 
+def roles(df: pl.DataFrame, clusters: dict[int, int], bounds: list,
+          min_rows: int = 25) -> dict[int, str]:  # fmt: skip
+    """Name the people who wear neither team's colours: {track_id: role}.
+
+    Decided per colour cluster, from where its trusted positions are:
+    - mostly within 9 m of a goal line, in front of the goal: "goalkeeper";
+    - otherwise, mostly on the pitch: "referee" (assistants share the kit and
+      run the touchline, so they come along);
+    - mostly off the pitch (stewards, photographers) or hardly seen: no role.
+    ponytail: position only. A referee filmed mainly at corners reads as a
+    goalkeeper; a kit classifier would not care."""
+    x1, y1, x2, y2 = bounds
+    cy = (y1 + y2) / 2
+    # Deep in front of a goal, not merely in the penalty area: in highlights the
+    # referee spends most of the clip in the area too.
+    in_box = ((pl.col("world_x") - x1 <= 9.0) | (x2 - pl.col("world_x") <= 9.0)) & (
+        (pl.col("world_y") - cy).abs() <= 12.0
+    )
+    on_pitch = pl.col("world_x").is_between(x1, x2) & pl.col("world_y").is_between(y1, y2)
+    cluster = pl.DataFrame({"track_id": list(clusters), "cluster": list(clusters.values())},
+                           schema={"track_id": pl.Int64, "cluster": pl.Int64})  # fmt: skip
+    stats = (
+        trusted(df).join(cluster, on="track_id").group_by("cluster")
+        .agg(pl.len().alias("n"), (in_box & on_pitch).mean().alias("box"), on_pitch.mean().alias("pitch"))
+    )  # fmt: skip
+    role = {}
+    for c, n, box, pitch in stats.iter_rows():
+        if n >= min_rows and pitch >= 0.5:
+            role[c] = "goalkeeper" if box > 0.5 else "referee"
+    return {t: role[c] for t, c in clusters.items() if c in role}
+
+
+def bystanders(df: pl.DataFrame, bounds: list, outside_m: float = 1.0, share: float = 0.7,
+               min_rows: int = 10, max_error: float | None = None) -> list[int]:  # fmt: skip
+    """Tracks of people who are not taking part: camera operators, stewards,
+    photographers, the crowd, substitutes warming up. Their positions are mostly
+    more than `outside_m` beyond the pitch lines. A player who steps off for a
+    throw-in or a corner spends most of the track on the pitch and is kept.
+
+    Counts every position the calibration can vouch for (error within
+    `max_error`), not only trusted rows: someone far outside the pitch is flagged
+    unreliable for exactly that reason, and must still be counted here."""
+    x1, y1, x2, y2 = bounds
+    off = ~(pl.col("world_x").is_between(x1 - outside_m, x2 + outside_m)
+            & pl.col("world_y").is_between(y1 - outside_m, y2 + outside_m))  # fmt: skip
+    placed = df.drop_nulls("world_x")
+    if max_error is not None:
+        placed = placed.filter(pl.col("reprojection_error") <= max_error)
+    stats = placed.group_by("track_id").agg(pl.len().alias("n"), off.mean().alias("off"))
+    return stats.filter((pl.col("n") >= min_rows) & (pl.col("off") >= share))["track_id"].to_list()
+
+
 GOALS_SCHEMA = {
     "frame_id": pl.Int64, "score_change_frame": pl.Int64, "goal_end": pl.String,
     "status": pl.String, "evidence": pl.String, "ball_x": pl.Float64, "ball_y": pl.Float64,
@@ -154,7 +206,7 @@ def score_changes(overlay: pl.DataFrame, fps: float, min_pixels: int = 6) -> lis
 
 
 def goals(ball: pl.DataFrame, obs: pl.DataFrame, changes: list[int], bounds: list, fps: float,
-          lookback_s: float = 20.0, near_m: float = 6.0) -> pl.DataFrame:  # fmt: skip
+          lookback_s: float = 20.0, near_m: float = 6.0, post_margin: float = 1.0) -> pl.DataFrame:  # fmt: skip
     """Goals from two independent signals, each row saying which it rests on.
 
     - the ball last seen heading into a goal mouth (within `near_m` of the middle
@@ -164,6 +216,9 @@ def goals(ball: pl.DataFrame, obs: pl.DataFrame, changes: list[int], bounds: lis
     `score_change_only`: the score moved but the ball was not seen going in.
     `possible`: the ball was seen beyond the line between the posts, no score
     change (highlight clips often cut before the graphic updates).
+    `post_margin`: how far outside a post the ball's ground position may be and
+    still count as between the posts. The ball is in the air or in the net by then,
+    so its ground projection is off by up to a metre.
     The goal moment is the ball's last frame going in; last touch is the nearest
     player within 1.5 m of the ball during the 3 s before it (a guess, labelled so).
     """
@@ -176,7 +231,7 @@ def goals(ball: pl.DataFrame, obs: pl.DataFrame, changes: list[int], bounds: lis
     def approach(i: int):
         """(goal end, why) if ball observation i is going into a goal, else None."""
         for gx, end, d in ((x2, "high_x", 1), (x1, "low_x", -1)):
-            beyond = (xy[i, 0] - gx) * d > 0 and abs(xy[i, 1] - cy) <= half + 0.3
+            beyond = (xy[i, 0] - gx) * d > 0 and abs(xy[i, 1] - cy) <= half + post_margin
             if beyond:
                 return end, "ball beyond the goal line between the posts"
             near = np.hypot(xy[i, 0] - gx, xy[i, 1] - cy) <= near_m
@@ -187,7 +242,7 @@ def goals(ball: pl.DataFrame, obs: pl.DataFrame, changes: list[int], bounds: lis
         return None
 
     def last_touch(frame: int):
-        trusted = obs.filter((pl.col("quality_flag") == "ok") & (pl.col("entity_class") == "person"))
+        trusted = obs.filter((pl.col("quality_flag") == "ok") & ~pl.col("entity_class").is_in(["referee", "bystander"]))
         for i in np.flatnonzero((f <= frame) & (f >= frame - 3 * fps))[::-1]:
             near = trusted.filter(pl.col("frame_id") == f[i]).with_columns(
                 ((pl.col("world_x") - xy[i, 0]) ** 2 + (pl.col("world_y") - xy[i, 1]) ** 2).sqrt().alias("d")

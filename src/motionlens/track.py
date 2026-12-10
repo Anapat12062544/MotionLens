@@ -76,7 +76,10 @@ def yolo_ball_finder(cfg: Config, device: str):
 
 
 def _torso_colour(image: np.ndarray, box) -> tuple[float, float, float] | None:
-    """Mean LAB colour of the upper-middle part of a box (roughly the jersey)."""
+    """Median LAB colour of the upper-middle part of a box (roughly the jersey),
+    over the pixels that are not grass. A small or leaning player leaves a lot of
+    pitch in the crop; averaged in, it made a dark kit and a pale referee look alike.
+    A kit that is itself grass-green keeps every pixel (nothing else is left)."""
     x1, y1, x2, y2 = box
     w, h = x2 - x1, y2 - y1
     crop = image[
@@ -85,7 +88,10 @@ def _torso_colour(image: np.ndarray, box) -> tuple[float, float, float] | None:
     ]
     if crop.size == 0:
         return None
-    return tuple(cv2.cvtColor(crop, cv2.COLOR_BGR2LAB).reshape(-1, 3).mean(axis=0).tolist())
+    grass = cv2.inRange(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV), (30, 40, 30), (95, 255, 255)) > 0
+    lab = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB)
+    pixels = lab[~grass] if (~grass).mean() >= 0.25 else lab.reshape(-1, 3)
+    return tuple(np.median(pixels, axis=0).tolist())
 
 
 def run(video: str | Path, cfg: Config, detect: Detector | None = None) -> Path:

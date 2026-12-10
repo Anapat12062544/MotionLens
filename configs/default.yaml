@@ -27,7 +27,7 @@ airborne_classes: [sports ball]
 
 # --- silver: groups and trajectories ---
 teams: 2                 # colour clusters for group_id; 0 disables
-other_groups: 1          # extra colour clusters (referee, goalkeepers, stewards); they get no group_id
+other_groups: 4          # extra colour clusters (officials, goalkeepers, stewards); they get no group_id
 group_class: person
 max_gap_frames: 10       # longest gap bridged by interpolation; longer starts a new segment
 smoother: kalman         # kalman (constant velocity + RTS smoother) | savgol | none

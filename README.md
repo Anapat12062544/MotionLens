@@ -166,11 +166,18 @@ uv run python -c "import duckdb; duckdb.sql(\"select track_id, group_id, round(d
   towards the nearer one; carried from one keyframe only it grows by
   `drift_per_frame` per frame. Frames whose pitch markings miss the painted lines
   by more than `max_line_error_px` are `unreliable` whatever the estimate says.
-- **`group_id`** comes from jersey-colour clustering. Referees land in a team.
+- **`group_id`** is the team, from jersey-colour clustering (grass pixels ignored).
+  People in neither team's colours have no `group_id`.
+- **`entity_class`** starts as the detector's class (`person`, `sports ball`). For
+  football, silver renames the people who are not outfield players: `referee`
+  (assistants included), `goalkeeper`, and `bystander` (camera operators, stewards,
+  the crowd: anyone whose positions are mostly off the pitch).
 
 ## Known limits
 
-- Pretrained YOLO knows `person` and `sports ball` only. Referees are `person`.
+- Pretrained YOLO knows `person` and `sports ball` only. Referees and goalkeepers are
+  told apart afterwards by kit colour and position, which is a heuristic: a referee
+  dressed like one team, or a player caught alone in an odd light, is mislabelled.
   The ball gets its own low-threshold pass and tracker (`ball.py`, `silver/<id>/ball.parquet`);
   its bird's-eye position is a ground projection, wrong while the ball is in the air.
   Custom weights: set `weights:` to your `.pt` file.

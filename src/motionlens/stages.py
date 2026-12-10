@@ -17,39 +17,77 @@ from motionlens.schema import OBSERVATION_SCHEMA, validate
 log = logging.getLogger("motionlens")
 
 
-def assign_groups(df: pl.DataFrame, appearance: pl.DataFrame, cfg: Config) -> pl.DataFrame:
-    """group_id from k-means on each track's median torso colour.
+SAME_KIT = 12.0  # LAB a/b distance under which two colour clusters are one kit
 
-    ponytail: colour only. Referees, and players whose jersey is hidden, land in
-    whichever cluster is nearer. Swap in a classifier model if that matters."""
+
+def assign_groups(
+    df: pl.DataFrame, appearance: pl.DataFrame, cfg: Config
+) -> tuple[pl.DataFrame, dict[int, int]]:
+    """group_id from k-means on each track's median jersey colour.
+
+    Returns the frame and, for the people who are in neither team, which colour
+    cluster each track fell in ({track_id: cluster}); the domain can name those
+    (referee, goalkeeper). They keep a null group_id.
+
+    ponytail: colour only. A player whose jersey is hidden lands in whichever
+    cluster is nearer. Swap in a classifier model if that matters."""
     tracks = df.filter(pl.col("entity_class") == cfg.group_class).select("track_id").unique()
     colour = (
         appearance.join(tracks, on="track_id")
         .group_by("track_id")
-        .agg(pl.median("l", "a", "b"))
+        .agg(pl.median("l", "a", "b"), pl.len().alias("n"))
         .sort("track_id")
     )
-    if colour.height < cfg.teams + cfg.other_groups:
-        return df
     k = cfg.teams + cfg.other_groups
-    # Hue only (a, b): lightness varies with shade and distance more than between kits.
-    _, labels = kmeans2(colour.select("a", "b").to_numpy(), k, minit="++", seed=0)
-    # The `teams` clusters with the most observations are the teams; the rest
-    # (referee, goalkeepers, stewards) keep a null group_id.
-    size = np.bincount(
-        labels, weights=colour.join(appearance.group_by("track_id").len(), on="track_id",
-                                    maintain_order="left")["len"].to_numpy(), minlength=k,
+    if colour.height < k:
+        return df, {}
+    # Lightness counts half: it separates a dark kit from a pale one, but also
+    # varies with shade and distance.
+    centres, labels = kmeans2(colour.select("l", "a", "b").to_numpy() * [0.5, 1.0, 1.0], k,
+                              minit="++", seed=0)  # fmt: skip
+    size = np.bincount(labels, weights=colour["n"].to_numpy(), minlength=k)
+    # A team has several members in view at once; an official or a goalkeeper is
+    # alone. That tells a team from a big "other" cluster better than size does
+    # (in a highlights reel the goalkeepers are on screen as much as anyone).
+    cluster = pl.DataFrame({"track_id": colour["track_id"], "c": labels.astype(np.int64)})
+    together = dict(
+        analytics.trusted(df).join(cluster, on="track_id").group_by("c", "frame_id").len()
+        .group_by("c").agg(pl.mean("len")).iter_rows()
     )  # fmt: skip
-    name = {int(c): f"group_{i}" for i, c in enumerate(sorted(np.argsort(size)[::-1][: cfg.teams]))}
-    groups = colour.select(
-        "track_id", pl.Series("g", [name.get(int(i)) for i in labels], pl.String)
-    )
-    return (
+    teamlike = sorted((c for c in range(k) if together.get(c, 0) >= 2.5), key=lambda c: -size[c])
+    merged = {c: c for c in range(k)}  # cluster -> the cluster it was folded into
+    while len(teamlike) > cfg.teams:
+        # One kit split in two (shade, stripes): fold together the two closest in hue.
+        a, b = min(((a, b) for i, a in enumerate(teamlike) for b in teamlike[:i]),
+                   key=lambda p: np.hypot(*(centres[p[0], 1:] - centres[p[1], 1:])))  # fmt: skip
+        keep, drop = (a, b) if size[a] >= size[b] else (b, a)
+        merged = {c: keep if m == drop else m for c, m in merged.items()}
+        size[keep] += size[drop]
+        teamlike.remove(drop)
+    for c in np.argsort(size)[::-1]:  # too few seen together (no trusted rows yet): largest first
+        if len(teamlike) < cfg.teams and int(c) not in teamlike and merged[int(c)] == int(c):
+            teamlike.append(int(c))
+    # A small cluster in a team's hue is that team in shade or half hidden, not an official.
+    for c in range(k):
+        if merged[c] == c and c not in teamlike:
+            near = min(teamlike, key=lambda t: np.hypot(*(centres[c, 1:] - centres[t, 1:])))
+            if np.hypot(*(centres[c, 1:] - centres[near, 1:])) < SAME_KIT:
+                merged[c] = near
+    labels = np.array([merged[int(c)] for c in labels])
+    name = {c: f"group_{i}" for i, c in enumerate(sorted(teamlike))}
+    track_ids = colour["track_id"].to_list()
+    groups = pl.DataFrame({
+        "track_id": track_ids,
+        "g": pl.Series([name.get(int(i)) for i in labels], dtype=pl.String),
+    })  # fmt: skip
+    others = {t: int(c) for t, c in zip(track_ids, labels) if int(c) not in name}
+    df = (
         df.drop("group_id")
         .join(groups, on="track_id", how="left")
         .rename({"g": "group_id"})
         .select(list(OBSERVATION_SCHEMA) + [c for c in trajectory.NOISE if c in df.columns])
     )
+    return df, others
 
 
 def markings(cal: dict, cfg: Config) -> list[np.ndarray]:
@@ -120,7 +158,25 @@ def silver(video_id: str, calibration_path: str | Path, cfg: Config) -> Path:
 
     df = calibrate.project_observations(obs, homographies, cal, cfg, line_errors)
     if cfg.teams:
-        df = assign_groups(df, pl.read_parquet(bronze / "appearance.parquet"), cfg)
+        df, others = assign_groups(df, pl.read_parquet(bronze / "appearance.parquet"), cfg)
+        if cfg.domain == "football":
+            bounds = cal.get("bounds") or football.BOUNDS
+            roles = football.roles(df, others, bounds)
+            # Off the pitch beats every other reading (a camera operator behind the
+            # goal is not a goalkeeper), except that officials get more room: an
+            # assistant referee runs outside the touchline.
+            people = df.filter(pl.col("entity_class") == cfg.group_class)
+            err = cfg.max_reprojection_error
+            far = set(football.bystanders(people, bounds, 3.0, max_error=err))
+            near = set(football.bystanders(people, bounds, 1.0, max_error=err))
+            roles |= {t: "bystander" for t in near if roles.get(t) != "referee" or t in far}
+            df = df.with_columns(
+                pl.col("track_id").replace_strict(roles, default=None, return_dtype=pl.String)
+                .fill_null(pl.col("entity_class")).alias("entity_class")
+            ).with_columns(  # a bystander in team colours is still not in the team
+                pl.when(pl.col("entity_class") == "bystander").then(None)
+                .otherwise(pl.col("group_id")).alias("group_id")
+            )  # fmt: skip
     df = trajectory.build(df, cfg, fps, stride)
     validate(df)
     df.write_parquet(out / "observations.parquet")
