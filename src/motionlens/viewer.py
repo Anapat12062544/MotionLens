@@ -11,6 +11,7 @@ import base64
 import json
 import shutil
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
@@ -78,6 +79,8 @@ def payload(root: str | Path, video_id: str, cfg: Config) -> dict:
     bronze = root / "bronze" / video_id
     silver_dir = root / "silver" / video_id
     run = json.loads((bronze / "run.json").read_text())
+    if cfg.domain is None:  # draw the field of the domain the clip was tracked with
+        cfg = replace(cfg, domain=run["config"].get("domain"))
     calibrated = (silver_dir / "observations.parquet").exists()
     obs = pl.read_parquet((silver_dir if calibrated else bronze) / "observations.parquet")
     for c in ("segment_id",):
@@ -152,6 +155,15 @@ def payload(root: str | Path, video_id: str, cfg: Config) -> dict:
     keyframes = {index[k["frame_id"]]: k["image_points"] for k in cal.get("keyframes", [])
                  if k["frame_id"] in index}  # fmt: skip
 
+    ball = [None] * len(frames)
+    if (silver_dir / "ball.parquet").exists():
+        for f, ix, iy, src, x, y in pl.read_parquet(silver_dir / "ball.parquet").select(
+            "frame_id", "image_x", "image_y", "source", "world_x", "world_y"
+        ).iter_rows():
+            if f in index:
+                r2 = (lambda v: None if v is None else round(v, 2))
+                ball[index[f]] = [round(ix, 1), round(iy, 1), r2(x), r2(y), int(src != "observed")]
+
     bounds = cal.get("bounds") or None
     lines = [np.round(m, 2).tolist() for m in markings(cal, cfg)] if bounds else []
     return {
@@ -161,7 +173,7 @@ def payload(root: str | Path, video_id: str, cfg: Config) -> dict:
         "bounds": bounds, "markings": lines, "keyframes": keyframes,
         "max_line_error_px": cfg.max_line_error_px,
         "groups": _group_colours(obs, appearance), "neutral": NEUTRAL,
-        "tracks": tracks, "rows": rows, "frame": per_frame,
+        "tracks": tracks, "rows": rows, "frame": per_frame, "ball": ball,
     }  # fmt: skip
 
 

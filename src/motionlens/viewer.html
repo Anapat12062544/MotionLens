@@ -228,7 +228,7 @@ function layout() {
   draw();
 }
 function fitView() {
-  const m = 4, s = Math.min(bW / (L + 2 * m), bH / (W + 2 * m));
+  const m = 5, s = Math.min(bW / (L + 2 * m), bH / (W + 2 * m));
   S.view = { s, ox: (bW - L * s) / 2 - X0 * s, oy: (bH + W * s) / 2 + Y0 * s, fit: true };
 }
 const bx = x => S.view.ox + x * S.view.s, by = y => S.view.oy - y * S.view.s;  // y up: near touchline at the bottom
@@ -286,7 +286,7 @@ function drawPerspective() {
     if (cx === null) continue;
     if (w === null) w = 10;
     if (isBall(t)) {
-      g.fillStyle = "#f1f1ee"; g.beginPath(); g.arc(cx, cy - w / 2, Math.max(w / 2, 3 * lw), 0, 7); g.fill();
+      if (!hasBall) { g.fillStyle = "#f1f1ee"; g.beginPath(); g.arc(cx, cy - w / 2, Math.max(w / 2, 3 * lw), 0, 7); g.fill(); }
       continue;
     }
     if (debug && S.boxes && R.b1[i] !== null) {
@@ -308,6 +308,12 @@ function drawPerspective() {
       if (q) { g.strokeStyle = "rgba(240,240,235,.85)"; g.lineWidth = 1.2 * lw; g.beginPath(); g.moveTo(cx, cy); g.lineTo(q[0], q[1]); g.stroke(); }
     }
     if (S.ids || sel) labels.push({ t, x: cx, y: (R.b2[i] ?? cy - 3 * w) - 3 * lw, col: sel ? "#e2b45a" : col, txt: String(t) + (debug && R.s[i] >= 0 ? `·${R.s[i]}` : "") });
+  }
+  if (hasBall && D.ball[S.frame]) {  // the ball where it is in the image (its trail: ground projection)
+    if (P && S.trails) drawBall(g, (x, y) => project(P, x, y), lw, true);
+    const [ix, iy, , , interp] = D.ball[S.frame];
+    g.beginPath(); g.arc(ix, iy, 5 * lw, 0, 7);
+    g.strokeStyle = "#f6f3e8"; g.lineWidth = 1.6 * lw; if (interp) g.setLineDash([2 * lw, 2 * lw]); g.stroke(); g.setLineDash([]);
   }
   // compact id tags; a tag that would overlap one already placed moves up
   g.font = `600 ${10 * lw}px -apple-system, system-ui, sans-serif`; g.textBaseline = "middle";
@@ -340,6 +346,30 @@ function trail(i, toScreen, g, width, seconds = S.trailSec, alpha = 0.85) {
   }
 }
 
+// ---------- ball -----------------------------------------------------------
+const hasBall = Array.isArray(D.ball) && D.ball.some(Boolean);
+function drawBall(g, toScreen, unit, trailOnly = false) {
+  const B = D.ball, k0 = S.frame;
+  if (!hasBall || !B[k0]) return;
+  const span = Math.round(1.0 * FPS);  // one second of trail, fading
+  let prev = B[k0][2] === null ? null : toScreen(B[k0][2], B[k0][3]);
+  g.lineCap = "round"; g.lineWidth = 1.6 * unit;
+  for (let k = k0 - 1; prev && k >= Math.max(0, k0 - span); k--) {
+    if (!B[k] || B[k][2] === null) break;
+    const p = toScreen(B[k][2], B[k][3]);
+    if (!p) break;
+    g.strokeStyle = `rgba(246,243,232,${0.8 * (1 - (k0 - k) / span)})`;
+    g.beginPath(); g.moveTo(prev[0], prev[1]); g.lineTo(p[0], p[1]); g.stroke();
+    prev = p;
+  }
+  if (trailOnly || B[k0][2] === null) return;
+  const p = toScreen(B[k0][2], B[k0][3]);
+  if (!p) return;
+  g.beginPath(); g.arc(p[0], p[1], 4.5 * unit, 0, 7);
+  g.fillStyle = B[k0][4] ? "rgba(246,243,232,.35)" : "#f6f3e8"; g.fill();
+  g.strokeStyle = "#0f1113"; g.lineWidth = 1.2 * unit; g.stroke();
+}
+
 // ---------- bird's-eye view ------------------------------------------------
 const heatCache = new Map();
 function heat(target) {
@@ -362,15 +392,18 @@ function drawBirdsEye() {
   g.setTransform(dpr(), 0, 0, dpr(), 0, 0);
   g.fillStyle = "#16191c"; g.fillRect(0, 0, bW, bH);
   if (!D.calibrated) { g.fillStyle = "#5d656e"; g.font = "12px sans-serif"; g.fillText("Not calibrated: run `motionlens silver` for world positions", 16, 24); return; }
-  // pitch
-  g.fillStyle = "#1a2320"; g.fillRect(bx(X0), by(Y0 + W), L * s, W * s);
+  // pitch: mown stripes, white lines at their real 12 cm width, corner arcs, goals
+  const px0 = bx(X0), py0 = by(Y0 + W), lw = Math.max(1.2, 0.12 * s);
+  const stripes = 20;
+  for (let k = 0; k < stripes; k++) {
+    g.fillStyle = k % 2 ? "#1d2c24" : "#21322a";
+    g.fillRect(px0 + (k * L / stripes) * s, py0, (L / stripes) * s + 0.5, W * s);
+  }
   if (S.grid) {
-    g.strokeStyle = "rgba(255,255,255,0.05)"; g.lineWidth = 1; g.beginPath();
+    g.strokeStyle = "rgba(255,255,255,0.07)"; g.lineWidth = 1; g.beginPath();
     for (let x = X0; x <= X0 + L + 1e-6; x += 5) { g.moveTo(bx(x), by(Y0)); g.lineTo(bx(x), by(Y0 + W)); }
     for (let y = Y0; y <= Y0 + W + 1e-6; y += 5) { g.moveTo(bx(X0), by(y)); g.lineTo(bx(X0 + L), by(y)); }
     g.stroke();
-    g.fillStyle = "#5d656e"; g.font = "10px sans-serif";
-    for (let x = X0; x <= X0 + L; x += 10) g.fillText(String(x), bx(x) + 2, by(Y0) - 3);
   }
   if (S.heat !== "off") {
     const target = S.heat === "sel" ? (S.sel === null ? null : "sel") : S.heat;
@@ -383,12 +416,45 @@ function drawBirdsEye() {
       }
     }
   }
-  g.strokeStyle = "rgba(214, 226, 220, 0.42)"; g.lineWidth = 1.2;
+  g.strokeStyle = "rgba(242, 245, 241, 0.88)"; g.lineWidth = lw; g.lineJoin = "round";
   for (const m of D.markings) { g.beginPath(); m.forEach(([x, y], k) => k ? g.lineTo(bx(x), by(y)) : g.moveTo(bx(x), by(y))); g.stroke(); }
-  const cy = Y0 + W / 2;
-  for (const [gx, d] of [[X0, -1], [X0 + L, 1]]) g.strokeRect(Math.min(bx(gx), bx(gx + d * 1.5)), by(cy + 3.66), 1.5 * s, 7.32 * s);  // goals
-  g.fillStyle = "rgba(214, 226, 220, 0.55)";
-  for (const x of [X0 + 11, X0 + L - 11, X0 + L / 2]) { g.beginPath(); g.arc(bx(x), by(cy), 1.6, 0, 7); g.fill(); }
+  if (D.markings.length) {
+    for (const [cx, cy0, a0] of [[X0, Y0, 0], [X0 + L, Y0, Math.PI / 2], [X0 + L, Y0 + W, Math.PI], [X0, Y0 + W, -Math.PI / 2]]) {
+      g.beginPath(); g.arc(bx(cx), by(cy0), 1 * s, -a0 - Math.PI / 2, -a0, false); g.stroke();  // corner arcs, 1 m
+    }
+    const cy = Y0 + W / 2;
+    for (const [gx, d] of [[X0, -1], [X0 + L, 1]]) {  // goals: 7.32 m wide, net 2 m deep
+      const x1 = bx(gx), x2 = bx(gx + d * 2), xa = Math.min(x1, x2), w = Math.abs(x2 - x1);
+      g.fillStyle = "rgba(242,245,241,0.12)"; g.fillRect(xa, by(cy + 3.66), w, 7.32 * s);
+      g.strokeRect(xa, by(cy + 3.66), w, 7.32 * s);
+    }
+    g.fillStyle = "rgba(242, 245, 241, 0.9)";
+    for (const x of [X0 + 11, X0 + L - 11, X0 + L / 2]) { g.beginPath(); g.arc(bx(x), by(cy), Math.max(1.6, 0.2 * s), 0, 7); g.fill(); }
+  } else {
+    g.strokeStyle = "rgba(242,245,241,.5)"; g.lineWidth = 1; g.strokeRect(px0, py0, L * s, W * s);
+  }
+  // scale: metre ticks along the near touchline and the left goal line, and a bar
+  g.fillStyle = "#8b949d"; g.strokeStyle = "#5d656e"; g.lineWidth = 1; g.font = "10px -apple-system, system-ui, sans-serif";
+  const base = by(Y0), left = bx(X0);
+  g.textAlign = "center"; g.textBaseline = "top";
+  for (let x = 0; x <= L + 1e-6; x += 5) {
+    const X = bx(X0 + x), big = x % 10 === 0 || x === L;
+    g.beginPath(); g.moveTo(X, base + 3); g.lineTo(X, base + (big ? 8 : 5)); g.stroke();
+    if ((x % 10 === 0 && L - x > 4) || x === L) g.fillText(String(x), X, base + 10);
+  }
+  g.textAlign = "right"; g.textBaseline = "middle";
+  for (let y = 0; y <= W + 1e-6; y += 10) {
+    const Y = by(Y0 + y); g.beginPath(); g.moveTo(left - 3, Y); g.lineTo(left - 7, Y); g.stroke();
+    g.fillText(String(y), left - 9, Y);
+  }
+  { const Y = by(Y0 + W); g.beginPath(); g.moveTo(left - 3, Y); g.lineTo(left - 7, Y); g.stroke(); g.fillText(String(W), left - 9, Y); }
+  const bar = [5, 10, 20, 25, 50].find(m => m * s >= 60) || 50;
+  g.textAlign = "left"; g.textBaseline = "alphabetic";
+  const sx = 12, sy = bH - 12;
+  g.strokeStyle = "#c8ced4"; g.lineWidth = 1.5; g.beginPath();
+  g.moveTo(sx, sy - 4); g.lineTo(sx, sy); g.lineTo(sx + bar * s, sy); g.lineTo(sx + bar * s, sy - 4); g.stroke();
+  g.fillStyle = "#c8ced4"; g.fillText(`${bar} ${D.units === "metres" ? "m" : D.units}`, sx + bar * s + 6, sy);
+  g.textAlign = "start"; g.textBaseline = "alphabetic";
 
   const rows = rowsNow();
   const debug = S.mode === "debug";
@@ -431,7 +497,7 @@ function drawBirdsEye() {
     }
     if (R.x[i] === null) continue;
     const x = bx(R.x[i]), y = by(R.y[i]);
-    if (isBall(t)) { g.fillStyle = "#f1f1ee"; g.beginPath(); g.arc(x, y, 3, 0, 7); g.fill(); continue; }
+    if (isBall(t)) { if (!hasBall) { g.fillStyle = "#f1f1ee"; g.beginPath(); g.arc(x, y, 3, 0, 7); g.fill(); } continue; }
     marks.push({ i, t, x, y });
   }
   for (const m of marks) {
@@ -449,6 +515,7 @@ function drawBirdsEye() {
     else { g.fillStyle = col; g.fill(); g.strokeStyle = "rgba(10,12,14,.65)"; g.lineWidth = 1; g.stroke(); }
     if (sel) { g.beginPath(); g.arc(x, y, r + 3.5, 0, 7); g.strokeStyle = "#e2b45a"; g.lineWidth = 2; g.stroke(); }
   }
+  drawBall(g, (x, y) => [bx(x), by(y)], 1);
   // identifiers: inside the marker; where markers crowd, outside with a leader line
   g.font = `600 ${Math.max(9, Math.min(12, r * 1.05))}px -apple-system, system-ui, sans-serif`;
   g.textAlign = "center"; g.textBaseline = "middle";
@@ -562,7 +629,7 @@ function readout() {
   const state = !hasH ? ["#c4584f", "uncalibrated"] : le === null ? ["#8b949d", "not checked"] : le > D.max_line_error_px ? ["#c4584f", "calibration failed"] : le > 4 ? ["#c99a45", "calibration fair"] : ["#5f8f86", "calibration good"];
   $("#status").innerHTML = `<span class="badge"><span class="dot" style="background:${state[0]}"></span>${state[1]}${le === null ? "" : ` · ${le.toFixed(1)} px`}</span><span class="num">${byFrame[S.frame].filter(i => R.q[i] === 0).length} trusted</span>`;
   $("#pmeta").textContent = `${D.width}×${D.height} · ${FPS.toFixed(2)} fps`;
-  $("#bmeta").textContent = D.bounds ? `${L} × ${W} ${D.units}` : "";
+  $("#bmeta").textContent = (D.bounds ? `${L} × ${W} ${D.units}` : "") + (hasBall ? " · ball: ground projection" : "");
 }
 function drawViews() { drawPerspective(); drawBirdsEye(); }
 let lastInspector = -1;

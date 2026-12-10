@@ -10,7 +10,6 @@ import sys
 from pathlib import Path
 
 import streamlit as st
-import streamlit.components.v1 as components
 
 from motionlens import viewer
 from motionlens.config import load
@@ -49,4 +48,4 @@ stamp = tuple(p.stat().st_mtime for layer in ("bronze", "silver", "gold")
               for p in sorted((ROOT / layer / video_id).glob("*")) if p.is_file())  # fmt: skip
 stamp += (Path(viewer.__file__).with_name("viewer.html").stat().st_mtime,)
 right.caption("Space play/pause · ←/→ frame · Shift+←/→ 1 s · 1/2/3 mode · Esc deselect")
-components.html(build(video_id, stamp), height=HEIGHT, scrolling=False)
+st.iframe(build(video_id, stamp), height=HEIGHT)  # our own generated page, not user input

@@ -155,8 +155,10 @@ uv run python -c "import duckdb; duckdb.sql(\"select track_id, group_id, round(d
 
 ## Known limits
 
-- Pretrained YOLO knows `person` and `sports ball` only. Referees are `person`; the
-  ball is rarely found. Custom weights: set `weights:` to your `.pt` file.
+- Pretrained YOLO knows `person` and `sports ball` only. Referees are `person`.
+  The ball gets its own low-threshold pass and tracker (`ball.py`, `silver/<id>/ball.parquet`);
+  its bird's-eye position is a ground projection, wrong while the ball is in the air.
+  Custom weights: set `weights:` to your `.pt` file.
 - Ground position is the top of the box plus the track's running median box height
   (steadier than the bottom edge, which swings with the legs): still wrong for
   diving or falling players for a few frames.

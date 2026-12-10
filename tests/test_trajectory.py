@@ -110,3 +110,21 @@ def test_static_overlay_is_masked(tmp_path):
     writer.release()
     mask = static_mask(video)
     assert mask is not None and mask[25, 45] and not mask[150, 200]
+
+
+def test_ball_tracker_follows_motion_not_decoys():
+    from motionlens import ball
+
+    rows = []
+    for f in range(40):
+        if 15 <= f < 20:
+            continue  # ball hidden for 5 frames
+        rows.append((f, 100.0 + 6 * f, 200.0, 8.0, 0.5))  # the ball, rolling right
+        rows.append((f, 500.0, 50.0, 8.0, 0.9 if f % 3 else 0.2))  # a still, confident decoy
+    cand = pl.DataFrame(rows, schema=ball.CANDIDATES, orient="row")
+    out = ball.track(cand)
+    assert out.height == 40
+    seen = out.filter(pl.col("frame_id") > 2)  # after it locks on
+    assert np.allclose(seen["image_y"].to_numpy(), 200.0)
+    gap = out.filter(pl.col("frame_id").is_between(15, 19))
+    assert set(gap["source"]) == {"interpolated"} and gap.height == 5

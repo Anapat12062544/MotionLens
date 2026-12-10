@@ -8,9 +8,9 @@ import numpy as np
 import polars as pl
 from scipy.cluster.vq import kmeans2
 
-from motionlens import analytics, calibrate, football, trajectory
+from motionlens import analytics, ball, calibrate, football, trajectory
 from motionlens.config import Config
-from motionlens.geometry import steady_contact
+from motionlens.geometry import project, steady_contact
 from motionlens.ingest import frames
 from motionlens.schema import OBSERVATION_SCHEMA, validate
 
@@ -60,6 +60,33 @@ def markings(cal: dict, cfg: Config) -> list[np.ndarray]:
     return [m + [x1, y1] for m in football.markings(x2 - x1, y2 - y1)]
 
 
+def ball_layer(cand: pl.DataFrame, table: pl.DataFrame, stride: int, cfg: Config,
+               bounds: list | None) -> pl.DataFrame:  # fmt: skip
+    """The ball's image track and its ground projection (exact only while it rolls).
+
+    Candidates whose ground projection is off the field are dropped first: spare
+    balls by the touchline, and things in the stands, are not the match ball."""
+    H = dict(zip(table["frame_id"].to_list(), table["h"].to_list()))
+    if bounds and cand.height:
+        x1, y1, x2, y2 = bounds
+        keep = []
+        for f, x, y in cand.select("frame_id", "x", "y").iter_rows():
+            h = H.get(f)
+            if h is None:
+                keep.append(True)
+                continue
+            wx, wy = project(np.array(h).reshape(3, 3), [[x, y]])[0]
+            keep.append(bool(x1 - 1 <= wx <= x2 + 1 and y1 - 1 <= wy <= y2 + 1))
+        cand = cand.filter(pl.Series(keep))
+    b = ball.track(cand, stride)
+    world = []
+    for f, x, y in b.select("frame_id", "image_x", "image_y").iter_rows():
+        h = H.get(f)
+        world.append((None, None) if h is None else tuple(project(np.array(h).reshape(3, 3), [[x, y]])[0]))
+    w = np.array(world, dtype=float).reshape(-1, 2)
+    return b.with_columns(pl.Series("world_x", w[:, 0]).fill_nan(None), pl.Series("world_y", w[:, 1]).fill_nan(None))
+
+
 def silver(video_id: str, calibration_path: str | Path, cfg: Config) -> Path:
     bronze = Path(cfg.out_dir) / "bronze" / video_id
     out = Path(cfg.out_dir) / "silver" / video_id
@@ -96,6 +123,9 @@ def silver(video_id: str, calibration_path: str | Path, cfg: Config) -> Path:
     df.write_parquet(out / "observations.parquet")
     table = calibrate.calibration_table(homographies, line_errors)
     table.write_parquet(out / "calibration.parquet")
+    if (bronze / "ball_candidates.parquet").exists():
+        ball_layer(pl.read_parquet(bronze / "ball_candidates.parquet"), table, stride, cfg,
+                   cal.get("bounds")).write_parquet(out / "ball.parquet")
 
     ok = analytics.trusted(df)
     checked = table["line_error_px"].drop_nulls()

@@ -12,6 +12,8 @@ class Config:
     imgsz: int = 1280
     classes: list[int] | None = None
     tracker: str = "bytetrack.yaml"
+    ball_class: int = 32  # COCO "sports ball"
+    ball_conf: float | None = 0.05  # separate low-threshold ball pass; None skips it
     stride: int = 1
     max_frames: int | None = None
     out_dir: str = "data"

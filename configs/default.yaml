@@ -8,6 +8,7 @@ conf: 0.1                # low on purpose: the tracker uses weak detections to k
 imgsz: 1280              # broadcast players are small; 640 loses many of them
 classes: [0, 32]         # COCO ids: person, sports ball. null = every class the model knows
 tracker: configs/botsort_broadcast.yaml  # or bytetrack.yaml (faster, loses tracks when the camera pans)
+ball_conf: 0.05          # extra ball-only detection pass at a low threshold; null skips it
 stride: 1                # process every Nth frame
 max_frames: null         # stop after N processed frames (null = whole clip)
 out_dir: data

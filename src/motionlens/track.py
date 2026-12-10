@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 import polars as pl
 
+from motionlens.ball import CANDIDATES
 from motionlens.camera import interframe, static_mask
 from motionlens.config import Config
 from motionlens.geometry import ground_contact
@@ -54,6 +55,26 @@ def yolo_detector(cfg: Config, device: str) -> Detector:
     return detect
 
 
+def yolo_ball_finder(cfg: Config, device: str):
+    """(image) -> (n, 4) [x, y, size, confidence]: every ball candidate, however weak.
+    The ball tracker (ball.py) sorts real from false; the general tracker is too
+    strict for an object of a few pixels."""
+    from ultralytics import YOLO
+
+    model = YOLO(cfg.weights)
+
+    def find(image):
+        b = model.predict(image, classes=[cfg.ball_class], conf=cfg.ball_conf,
+                          imgsz=cfg.imgsz, device=device, verbose=False)[0].boxes  # fmt: skip
+        if len(b) == 0:
+            return np.empty((0, 4))
+        xyxy = b.xyxy.cpu().numpy()
+        return np.c_[(xyxy[:, 0] + xyxy[:, 2]) / 2, (xyxy[:, 1] + xyxy[:, 3]) / 2,
+                     xyxy[:, 2] - xyxy[:, 0], b.conf.cpu().numpy()]  # fmt: skip
+
+    return find
+
+
 def _torso_colour(image: np.ndarray, box) -> tuple[float, float, float] | None:
     """Mean LAB colour of the upper-middle part of a box (roughly the jersey)."""
     x1, y1, x2, y2 = box
@@ -70,6 +91,7 @@ def _torso_colour(image: np.ndarray, box) -> tuple[float, float, float] | None:
 def run(video: str | Path, cfg: Config, detect: Detector | None = None) -> Path:
     meta = probe(video)
     device = resolve_device(cfg.device) if detect is None else "n/a"
+    find_ball = yolo_ball_finder(cfg, device) if detect is None and cfg.ball_conf else None
     detect = detect or yolo_detector(cfg, device)
     out = Path(cfg.out_dir) / "bronze" / meta.video_id
     out.mkdir(parents=True, exist_ok=True)
@@ -81,6 +103,7 @@ def run(video: str | Path, cfg: Config, detect: Detector | None = None) -> Path:
     rows: list[dict] = []
     motion: list[dict] = []
     colours: list[dict] = []
+    balls: list[tuple] = []
     writer = None
     prev_gray = prev_boxes = None
     static = static_mask(video)
@@ -89,6 +112,8 @@ def run(video: str | Path, cfg: Config, detect: Detector | None = None) -> Path:
 
     for frame_id, timestamp_ms, image in frames(video, cfg.stride, cfg.max_frames):
         xyxy, ids, classes, confs = detect(frame_id, image)
+        if find_ball is not None:
+            balls += [(frame_id, *c) for c in find_ball(image).tolist()]
 
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         G = None if prev_gray is None else interframe(prev_gray, gray, prev_boxes, static)
@@ -147,6 +172,8 @@ def run(video: str | Path, cfg: Config, detect: Detector | None = None) -> Path:
         schema={"frame_id": pl.Int64, "track_id": pl.Int64,
                 "l": pl.Float64, "a": pl.Float64, "b": pl.Float64},
     ).write_parquet(out / "appearance.parquet")  # fmt: skip
+    if find_ball is not None:
+        pl.DataFrame(balls, schema=CANDIDATES, orient="row").write_parquet(out / "ball_candidates.parquet")
 
     summary = {
         "video": meta.to_dict(),
