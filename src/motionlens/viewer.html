@@ -68,6 +68,13 @@
   .chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 12px;
           padding: 2px 8px; cursor: pointer; user-select: none; }
   .chip.off { opacity: .4; }
+  .goalbtn { background: rgba(226,180,90,.12); border: 1px solid rgba(226,180,90,.55); color: var(--accent);
+             border-radius: 12px; padding: 1px 9px; cursor: pointer; font-weight: 600; }
+  .banner { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); pointer-events: none;
+            background: rgba(15,17,19,.88); border: 1px solid var(--accent); border-radius: 6px;
+            padding: 5px 12px; text-align: center; display: none; z-index: 2; }
+  .banner b { color: var(--accent); letter-spacing: .08em; font-size: 14px; }
+  .banner div { color: var(--muted); font-size: 11px; margin-top: 2px; max-width: 420px; }
 </style>
 </head>
 <body>
@@ -88,12 +95,14 @@
       <div class="pb" id="pbody">
         <video id="vid" muted playsinline preload="auto"></video>
         <canvas id="pc"></canvas>
+        <div class="banner" id="pbanner"></div>
       </div>
     </section>
     <section class="panel">
       <div class="ph"><span class="title">Tactical · bird's-eye</span><span class="num" id="bmeta"></span></div>
       <div class="pb" id="bbody">
         <canvas id="bc"></canvas>
+        <div class="banner" id="bbanner"></div>
         <div class="hint">scroll to zoom · drag to pan · double-click to reset</div>
       </div>
     </section>
@@ -370,6 +379,24 @@ function drawBall(g, toScreen, unit, trailOnly = false) {
   g.strokeStyle = "#0f1113"; g.lineWidth = 1.2 * unit; g.stroke();
 }
 
+// ---------- goals ----------------------------------------------------------
+const GOALS = D.goals || [];
+function activeGoal() {  // a goal shown from its moment for 4 s
+  return GOALS.find(g => S.frame >= g.f && D.frames[S.frame] - D.frames[g.f] <= 4 * FPS);
+}
+const STATUS = { confirmed: "GOAL", score_change_only: "GOAL?", possible: "POSSIBLE GOAL" };
+function goalText(g) {
+  const touch = g.touch === null ? "" : ` · last touch (guess): #${g.touch}${g.team ? " " + g.team.replace("group_", "team ") : ""}`;
+  return `<b>${STATUS[g.status] || "GOAL"}</b> <span class="num">${time(g.f)}</span><div>${g.why}${touch}</div>`;
+}
+function banners() {
+  const g = activeGoal();
+  for (const el of [$("#pbanner"), $("#bbanner")]) {
+    el.style.display = g ? "block" : "none";
+    if (g) el.innerHTML = goalText(g);
+  }
+}
+
 // ---------- bird's-eye view ------------------------------------------------
 const heatCache = new Map();
 function heat(target) {
@@ -516,6 +543,17 @@ function drawBirdsEye() {
     if (sel) { g.beginPath(); g.arc(x, y, r + 3.5, 0, 7); g.strokeStyle = "#e2b45a"; g.lineWidth = 2; g.stroke(); }
   }
   drawBall(g, (x, y) => [bx(x), by(y)], 1);
+  const goal = activeGoal();
+  if (goal && goal.end) {  // the goal mouth it went into, and where the ball was last seen going in
+    const gx = goal.end === "high_x" ? X0 + L : X0, cyy = Y0 + W / 2;
+    g.fillStyle = "rgba(226,180,90,.35)"; g.strokeStyle = "#e2b45a"; g.lineWidth = 2;
+    const xa = Math.min(bx(gx), bx(gx + (goal.end === "high_x" ? 2 : -2)));
+    g.fillRect(xa, by(cyy + 3.66), 2 * s, 7.32 * s); g.strokeRect(xa, by(cyy + 3.66), 2 * s, 7.32 * s);
+    if (goal.bx !== null) {
+      g.setLineDash([4, 3]); g.beginPath(); g.moveTo(bx(goal.bx), by(goal.by)); g.lineTo(bx(gx), by(cyy)); g.stroke(); g.setLineDash([]);
+      g.beginPath(); g.arc(bx(goal.bx), by(goal.by), 7, 0, 7); g.stroke();
+    }
+  }
   // identifiers: inside the marker; where markers crowd, outside with a leader line
   g.font = `600 ${Math.max(9, Math.min(12, r * 1.05))}px -apple-system, system-ui, sans-serif`;
   g.textAlign = "center"; g.textBaseline = "middle";
@@ -556,6 +594,11 @@ function drawTimeline() {
     }
     g.fillStyle = "#e8ecef";
     for (const k of Object.keys(D.keyframes)) g.fillRect((k / F) * w - 0.5, 10, 1.5, 12);
+    for (const gl of GOALS) {  // goal: amber flag; scoreboard change: thin amber tick
+      const x = ((gl.f + 0.5) / F) * w;
+      g.fillStyle = "#e2b45a"; g.beginPath(); g.moveTo(x, 0); g.lineTo(x + 7, 3.5); g.lineTo(x, 7); g.fill(); g.fillRect(x - 0.75, 0, 1.5, 24);
+      if (gl.sf !== null && gl.sf !== gl.f) { const xs = ((gl.sf + 0.5) / F) * w; g.fillStyle = "rgba(226,180,90,.6)"; g.fillRect(xs - 0.5, 12, 1, 12); }
+    }
     tlImage = g.getImageData(0, 0, tl.width, tl.height);
   } else g.putImageData(tlImage, 0, 0);
   g.setTransform(dpr(), 0, 0, dpr(), 0, 0);
@@ -627,11 +670,12 @@ function readout() {
   $("#readout").innerHTML = `<b>${time(S.frame)}</b> · frame <b>${D.frames[S.frame]}</b>`;
   const le = D.frame.le[S.frame], hasH = !!D.frame.h[S.frame];
   const state = !hasH ? ["#c4584f", "uncalibrated"] : le === null ? ["#8b949d", "not checked"] : le > D.max_line_error_px ? ["#c4584f", "calibration failed"] : le > 4 ? ["#c99a45", "calibration fair"] : ["#5f8f86", "calibration good"];
-  $("#status").innerHTML = `<span class="badge"><span class="dot" style="background:${state[0]}"></span>${state[1]}${le === null ? "" : ` · ${le.toFixed(1)} px`}</span><span class="num">${byFrame[S.frame].filter(i => R.q[i] === 0).length} trusted</span>`;
+  const goalButtons = GOALS.map((g, k) => `<button class="goalbtn" data-goal="${k}" title="${g.why}">${STATUS[g.status] || "GOAL"} ${time(g.f)}</button>`).join("");
+  $("#status").innerHTML = goalButtons + `<span class="badge"><span class="dot" style="background:${state[0]}"></span>${state[1]}${le === null ? "" : ` · ${le.toFixed(1)} px`}</span><span class="num">${byFrame[S.frame].filter(i => R.q[i] === 0).length} trusted</span>`;
   $("#pmeta").textContent = `${D.width}×${D.height} · ${FPS.toFixed(2)} fps`;
   $("#bmeta").textContent = (D.bounds ? `${L} × ${W} ${D.units}` : "") + (hasBall ? " · ball: ground projection" : "");
 }
-function drawViews() { drawPerspective(); drawBirdsEye(); }
+function drawViews() { drawPerspective(); drawBirdsEye(); banners(); }
 let lastInspector = -1;
 function draw() { drawViews(); drawTimeline(); readout(); if (!S.playing || lastInspector !== S.sel) { inspector(); lastInspector = S.sel; } }
 function drawFrame() {  // during playback: canvases and readouts only, no DOM rebuild
@@ -683,6 +727,10 @@ $("#speed").onchange = e => { video.playbackRate = +e.target.value; };
 function seekFromTimeline(e) { const r = tl.getBoundingClientRect(); setFrame(Math.floor(((e.clientX - r.left) / r.width) * F)); }
 tl.addEventListener("pointerdown", e => { tl.setPointerCapture(e.pointerId); const was = S.playing; play(false); seekFromTimeline(e); tl.onpointermove = seekFromTimeline; tl.onpointerup = () => { tl.onpointermove = null; if (was) play(true); }; });
 $("#modes").addEventListener("click", e => { const m = e.target.dataset.m; if (m) setMode(m); });
+$("#status").addEventListener("click", e => {
+  const k = e.target.closest("[data-goal]")?.dataset.goal;
+  if (k !== undefined) { play(false); setFrame(indexOfVideoFrame(D.frames[GOALS[k].f] - 2 * Math.round(FPS))); }
+});
 function setMode(m) {
   Object.assign(S, MODES[m], { mode: m });
   document.querySelectorAll("#modes button").forEach(b => { b.classList.toggle("on", b.dataset.m === m); b.setAttribute("aria-selected", b.dataset.m === m); });

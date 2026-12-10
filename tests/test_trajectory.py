@@ -128,3 +128,28 @@ def test_ball_tracker_follows_motion_not_decoys():
     assert np.allclose(seen["image_y"].to_numpy(), 200.0)
     gap = out.filter(pl.col("frame_id").is_between(15, 19))
     assert set(gap["source"]) == {"interpolated"} and gap.height == 5
+
+
+def test_goal_needs_the_ball_going_in_and_says_what_it_rests_on():
+    # Scoreboard graphic (wide) changes at frame 60; the logo (square) flickers at 20.
+    overlay = pl.DataFrame(
+        [(f, 1, 75, 24, 105, 33, 18 - abs(f - 60)) for f in range(52, 69)]
+        + [(f, 0, 585, 18, 34, 41, 25) for f in range(18, 23)],
+        schema={"frame_id": pl.Int64, "region": pl.Int32, "x": pl.Int32, "y": pl.Int32,
+                "w": pl.Int32, "h": pl.Int32, "strong_pixels": pl.Int32}, orient="row",
+    )  # fmt: skip
+    changes = football.score_changes(overlay, FPS)
+    assert changes == [60]
+    # Ball runs at the high-x goal and is last seen 2 m out, moving in, at frame 40.
+    f = np.arange(20, 41)
+    ball = pl.DataFrame({"frame_id": f, "source": "observed",
+                         "world_x": 83.0 + (f - 20), "world_y": 34.0})  # fmt: skip
+    obs = pl.DataFrame(schema={"frame_id": pl.Int64, "track_id": pl.Int64, "group_id": pl.String,
+                               "world_x": pl.Float64, "world_y": pl.Float64,
+                               "quality_flag": pl.String, "entity_class": pl.String})  # fmt: skip
+    g = football.goals(ball, obs, changes, football.BOUNDS, FPS)
+    assert g.height == 1 and g["status"][0] == "confirmed"
+    assert g["frame_id"][0] == 40 and g["goal_end"][0] == "high_x"
+    # The same score change without the ball going in is reported as such.
+    away = ball.with_columns(pl.lit(50.0).alias("world_x"))
+    assert football.goals(away, obs, changes, football.BOUNDS, FPS)["status"][0] == "score_change_only"

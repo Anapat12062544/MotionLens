@@ -70,6 +70,13 @@ def _group_colours(silver: pl.DataFrame, appearance: pl.DataFrame | None) -> dic
     return out
 
 
+def index_of_frame(frames: list[int], frame_id: int) -> int:
+    """Index of the processed frame at or just before frame_id."""
+    import bisect
+
+    return max(0, bisect.bisect_right(frames, frame_id) - 1)
+
+
 def payload(root: str | Path, video_id: str, cfg: Config) -> dict:
     """The viewer's data for one video. Coordinates are rounded to what they can
     carry (2 cm, 0.1 px) to keep it small."""
@@ -164,6 +171,18 @@ def payload(root: str | Path, video_id: str, cfg: Config) -> dict:
                 r2 = (lambda v: None if v is None else round(v, 2))
                 ball[index[f]] = [round(ix, 1), round(iy, 1), r2(x), r2(y), int(src != "observed")]
 
+    goals = []
+    gpath = root / "gold" / video_id / "goals.parquet"
+    if gpath.exists():
+        for g in pl.read_parquet(gpath).iter_rows(named=True):
+            goals.append({
+                "f": index_of_frame(frames, g["frame_id"]),
+                "sf": None if g["score_change_frame"] is None else index_of_frame(frames, g["score_change_frame"]),
+                "end": g["goal_end"], "status": g["status"], "why": g["evidence"],
+                "bx": g["ball_x"], "by": g["ball_y"],
+                "touch": g["last_touch_track_id"], "team": g["last_touch_group_id"],
+            })  # fmt: skip
+
     bounds = cal.get("bounds") or None
     lines = [np.round(m, 2).tolist() for m in markings(cal, cfg)] if bounds else []
     return {
@@ -173,7 +192,7 @@ def payload(root: str | Path, video_id: str, cfg: Config) -> dict:
         "bounds": bounds, "markings": lines, "keyframes": keyframes,
         "max_line_error_px": cfg.max_line_error_px,
         "groups": _group_colours(obs, appearance), "neutral": NEUTRAL,
-        "tracks": tracks, "rows": rows, "frame": per_frame, "ball": ball,
+        "tracks": tracks, "rows": rows, "frame": per_frame, "ball": ball, "goals": goals,
     }  # fmt: skip
 
 

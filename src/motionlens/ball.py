@@ -18,6 +18,38 @@ CANDIDATES = {"frame_id": pl.Int64, "x": pl.Float32, "y": pl.Float32,
               "size": pl.Float32, "confidence": pl.Float32}  # fmt: skip
 
 
+def fixed(frames: np.ndarray, world: np.ndarray, fps: float, cell: float = 0.75,
+          seconds: float = 2.0, min_frames: int = 12) -> np.ndarray:  # fmt: skip
+    """Mask of candidates at a ground spot that holds candidates in `min_frames`
+    frames or more spread over more than `seconds`: a painted spot or a post base
+    that the detector keeps taking for a ball, not the ball.
+
+    ponytail: a ball left still for a set piece is dropped too. Keep candidates
+    near the players' current positions if set pieces matter."""
+    out = np.zeros(len(frames), bool)
+    ok = np.isfinite(world).all(axis=1)
+    if not ok.any():
+        return out
+    key = np.floor(world[ok] / cell).astype(int)
+    f = frames[ok]
+    cells: dict[tuple, list[int]] = {}
+    for i, (kx, ky) in enumerate(key):
+        for dx in (-1, 0, 1):  # a spot can sit on a cell border
+            for dy in (-1, 0, 1):
+                cells.setdefault((kx + dx, ky + dy), []).append(i)
+    bad = set()
+    for members in cells.values():
+        fr = np.unique(f[members])
+        span = (fr[-1] - fr[0]) / fps if len(fr) > 1 else 0
+        if span > seconds and len(fr) >= min_frames:
+            centre = np.median(world[ok][members], axis=0)
+            close = np.linalg.norm(world[ok][members] - centre, axis=1) < cell
+            bad.update(np.array(members)[close].tolist())
+    idx = np.flatnonzero(ok)
+    out[idx[list(bad)]] = True
+    return out
+
+
 def track(cand: pl.DataFrame, stride: int = 1, start_conf: float = 0.3,
           gate_px: float = 30.0, max_gap: int = 8) -> pl.DataFrame:  # fmt: skip
     """frame_id, image_x, image_y, source ('observed' | 'interpolated'), confidence.

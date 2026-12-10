@@ -61,22 +61,25 @@ def markings(cal: dict, cfg: Config) -> list[np.ndarray]:
 
 
 def ball_layer(cand: pl.DataFrame, table: pl.DataFrame, stride: int, cfg: Config,
-               bounds: list | None) -> pl.DataFrame:  # fmt: skip
+               bounds: list | None, fps: float) -> pl.DataFrame:  # fmt: skip
     """The ball's image track and its ground projection (exact only while it rolls).
 
-    Candidates whose ground projection is off the field are dropped first: spare
-    balls by the touchline, and things in the stands, are not the match ball."""
+    Dropped first: candidates whose ground projection is off the field (spare
+    balls by the touchline, the stands), and fixed white things that look like a
+    ball at low resolution (penalty spots, post bases): they keep the same
+    ground position for seconds while the camera moves."""
     H = dict(zip(table["frame_id"].to_list(), table["h"].to_list()))
-    if bounds and cand.height:
-        x1, y1, x2, y2 = bounds
-        keep = []
-        for f, x, y in cand.select("frame_id", "x", "y").iter_rows():
-            h = H.get(f)
-            if h is None:
-                keep.append(True)
-                continue
-            wx, wy = project(np.array(h).reshape(3, 3), [[x, y]])[0]
-            keep.append(bool(x1 - 1 <= wx <= x2 + 1 and y1 - 1 <= wy <= y2 + 1))
+    if cand.height:
+        w = np.full((cand.height, 2), np.nan)
+        for k, (f, x, y) in enumerate(cand.select("frame_id", "x", "y").iter_rows()):
+            if (h := H.get(f)) is not None:
+                w[k] = project(np.array(h).reshape(3, 3), [[x, y]])[0]
+        keep = np.ones(cand.height, bool)
+        if bounds:
+            x1, y1, x2, y2 = bounds
+            inside = (w[:, 0] >= x1 - 1) & (w[:, 0] <= x2 + 1) & (w[:, 1] >= y1 - 1) & (w[:, 1] <= y2 + 1)
+            keep &= inside | np.isnan(w[:, 0])
+        keep &= ~ball.fixed(cand["frame_id"].to_numpy(), w, fps / stride)
         cand = cand.filter(pl.Series(keep))
     b = ball.track(cand, stride)
     world = []
@@ -125,7 +128,7 @@ def silver(video_id: str, calibration_path: str | Path, cfg: Config) -> Path:
     table.write_parquet(out / "calibration.parquet")
     if (bronze / "ball_candidates.parquet").exists():
         ball_layer(pl.read_parquet(bronze / "ball_candidates.parquet"), table, stride, cfg,
-                   cal.get("bounds")).write_parquet(out / "ball.parquet")
+                   cal.get("bounds"), fps).write_parquet(out / "ball.parquet")
 
     ok = analytics.trusted(df)
     checked = table["line_error_px"].drop_nulls()
@@ -176,6 +179,12 @@ def gold(video_id: str, cfg: Config) -> Path:
         zones = football.zones(x2 - x1, y2 - y1) | zones
         tables["separation"] = football.separation(df)
         tables["formation"] = football.formation(df)
+        bronze, silver_dir = root / "bronze" / video_id, root / "silver" / video_id
+        if (silver_dir / "ball.parquet").exists() and (bronze / "overlay_changes.parquet").exists():
+            fps = run["video"]["fps"]  # frame_id counts source frames whatever the stride
+            changes = football.score_changes(pl.read_parquet(bronze / "overlay_changes.parquet"), fps)
+            tables["goals"] = football.goals(pl.read_parquet(silver_dir / "ball.parquet"), df, changes,
+                                             cal.get("bounds") or football.BOUNDS, fps)  # fmt: skip
     if zones:
         tables["zone_events"] = analytics.zone_events(df, zones)
 

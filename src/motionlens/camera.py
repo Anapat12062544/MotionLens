@@ -60,3 +60,51 @@ def interframe(
     if G is None or inliers.sum() < MIN_POINTS:
         return None
     return G
+
+
+def overlay_regions(static: np.ndarray | None, min_area: int = 300) -> list[tuple[np.ndarray, tuple]]:
+    """Broadcast graphics inside the static mask: (pixel mask, (x, y, w, h)) per
+    region. Only regions in the top or bottom quarter of the picture (where
+    graphics sit; still grass in mid-picture is not one), eroded back from the
+    mask's dilation so they hold only the graphic's own pixels."""
+    if static is None:
+        return []
+    h = static.shape[0]
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(static.astype(np.uint8))
+    out = []
+    for i in range(1, n):
+        x, y, w, hh, area = stats[i]
+        if area < min_area or (y > h * 0.25 and y + hh < h * 0.75):
+            continue
+        core = cv2.erode((lab == i).astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
+        if core.sum() >= 50:
+            out.append((core, (int(x), int(y), int(w), int(hh))))
+    return out
+
+
+class OverlayWatch:
+    """Counts, per frame and graphic, the pixels that changed strongly and stayed
+    changed: the mean of the `window` frames after differs from the mean of the
+    `window` frames before by more than `level` grey levels. A score update moves
+    a digit's pixels by 100+; compression noise and fades stay well below."""
+
+    def __init__(self, regions, window: int = 8, level: float = 60.0):
+        self.regions, self.window, self.level = regions, window, level
+        self.buffer: list[tuple[int, list[np.ndarray]]] = []
+        self.rows: list[tuple] = []
+
+    def add(self, frame_id: int, gray: np.ndarray) -> None:
+        if not self.regions:
+            return
+        self.buffer.append((frame_id, [gray[m].astype(np.float32) for m, _ in self.regions]))
+        w = self.window
+        if len(self.buffer) < 2 * w:
+            return
+        f = self.buffer[w][0]
+        for r, (_, box) in enumerate(self.regions):
+            before = np.mean([b[1][r] for b in self.buffer[:w]], axis=0)
+            after = np.mean([b[1][r] for b in self.buffer[w:]], axis=0)
+            strong = int((np.abs(after - before) > self.level).sum())
+            if strong:
+                self.rows.append((f, r, *box, strong))
+        self.buffer.pop(0)

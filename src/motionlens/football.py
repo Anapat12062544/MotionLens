@@ -121,3 +121,95 @@ def separation(df: pl.DataFrame) -> pl.DataFrame:
         .agg(pl.first("track_id_b").alias("nearest_opponent"), pl.first("separation"))
         .sort("frame_id", "track_id")
     )
+
+
+GOALS_SCHEMA = {
+    "frame_id": pl.Int64, "score_change_frame": pl.Int64, "goal_end": pl.String,
+    "status": pl.String, "evidence": pl.String, "ball_x": pl.Float64, "ball_y": pl.Float64,
+    "last_touch_track_id": pl.Int64, "last_touch_group_id": pl.String,
+}  # fmt: skip
+
+
+def score_changes(overlay: pl.DataFrame, fps: float, min_pixels: int = 6) -> list[int]:
+    """Frames where the scoreboard changed and stayed changed.
+
+    The scoreboard is the widest broadcast graphic (at least twice as wide as
+    tall; a club logo is not). A run of frames over `min_pixels` strongly changed
+    pixels is one change, at its peak. ponytail: no digit reading, so a change is
+    "the score moved", not which team's number; OCR the graphic if that matters."""
+    boards = overlay.filter(pl.col("w") >= 2 * pl.col("h"))
+    if boards.height == 0:
+        return []
+    region = boards.sort("w", descending=True)["region"][0]
+    r = overlay.filter((pl.col("region") == region) & (pl.col("strong_pixels") >= min_pixels)).sort("frame_id")
+    out, run = [], []
+    for f, n in r.select("frame_id", "strong_pixels").iter_rows():
+        if run and f - run[-1][0] > fps:  # a new change, a second or more later
+            out.append(max(run, key=lambda x: x[1])[0])
+            run = []
+        run.append((f, n))
+    if run:
+        out.append(max(run, key=lambda x: x[1])[0])
+    return out
+
+
+def goals(ball: pl.DataFrame, obs: pl.DataFrame, changes: list[int], bounds: list, fps: float,
+          lookback_s: float = 20.0, near_m: float = 6.0) -> pl.DataFrame:  # fmt: skip
+    """Goals from two independent signals, each row saying which it rests on.
+
+    - the ball last seen heading into a goal mouth (within `near_m` of the middle
+      of a goal line and moving towards it), or beyond the line between the posts;
+    - the scoreboard changing (`score_changes`).
+    `confirmed`: both, the ball approach within `lookback_s` before the change.
+    `score_change_only`: the score moved but the ball was not seen going in.
+    `possible`: the ball was seen beyond the line between the posts, no score
+    change (highlight clips often cut before the graphic updates).
+    The goal moment is the ball's last frame going in; last touch is the nearest
+    player within 1.5 m of the ball during the 3 s before it (a guess, labelled so).
+    """
+    x1, y1, x2, y2 = bounds
+    cy, half = (y1 + y2) / 2, 7.32 / 2
+    seen = ball.filter(pl.col("source") == "observed").drop_nulls("world_x").sort("frame_id")
+    f = seen["frame_id"].to_numpy()
+    xy = seen.select("world_x", "world_y").to_numpy()
+
+    def approach(i: int):
+        """(goal end, why) if ball observation i is going into a goal, else None."""
+        for gx, end, d in ((x2, "high_x", 1), (x1, "low_x", -1)):
+            beyond = (xy[i, 0] - gx) * d > 0 and abs(xy[i, 1] - cy) <= half + 0.3
+            if beyond:
+                return end, "ball beyond the goal line between the posts"
+            near = np.hypot(xy[i, 0] - gx, xy[i, 1] - cy) <= near_m
+            prev = np.flatnonzero((f < f[i]) & (f >= f[i] - 5))
+            moving_in = len(prev) and (xy[i, 0] - xy[prev[0], 0]) * d > 0.3
+            if near and moving_in:
+                return end, "ball last seen moving into the goal mouth"
+        return None
+
+    def last_touch(frame: int):
+        trusted = obs.filter((pl.col("quality_flag") == "ok") & (pl.col("entity_class") == "person"))
+        for i in np.flatnonzero((f <= frame) & (f >= frame - 3 * fps))[::-1]:
+            near = trusted.filter(pl.col("frame_id") == f[i]).with_columns(
+                ((pl.col("world_x") - xy[i, 0]) ** 2 + (pl.col("world_y") - xy[i, 1]) ** 2).sqrt().alias("d")
+            ).filter(pl.col("d") <= 1.5).sort("d")
+            if near.height:
+                return near["track_id"][0], near["group_id"][0]
+        return None, None
+
+    rows, used = [], set()
+    for s in changes:
+        hits = [(i, a) for i in np.flatnonzero((f <= s) & (f >= s - lookback_s * fps)) if (a := approach(i))]
+        if hits:
+            i, (end, why) = hits[-1]
+            used.update(j for j, _ in hits)
+            rows.append((int(f[i]), s, end, "confirmed", f"{why}; scoreboard changed {(s - f[i]) / fps:.1f} s later",
+                         float(xy[i, 0]), float(xy[i, 1]), *last_touch(int(f[i]))))  # fmt: skip
+        else:
+            rows.append((s, s, None, "score_change_only", "scoreboard changed; ball not seen going in",
+                         None, None, None, None))  # fmt: skip
+    for i in range(len(f)):
+        a = approach(i)
+        if a and a[1].startswith("ball beyond") and i not in used and not any(abs(r[0] - f[i]) < 3 * fps for r in rows):
+            rows.append((int(f[i]), None, a[0], "possible", a[1] + "; no scoreboard change seen",
+                         float(xy[i, 0]), float(xy[i, 1]), *last_touch(int(f[i]))))  # fmt: skip
+    return pl.DataFrame(rows, schema=GOALS_SCHEMA, orient="row").sort("frame_id")

@@ -12,7 +12,7 @@ import numpy as np
 import polars as pl
 
 from motionlens.ball import CANDIDATES
-from motionlens.camera import interframe, static_mask
+from motionlens.camera import OverlayWatch, interframe, overlay_regions, static_mask
 from motionlens.config import Config
 from motionlens.geometry import ground_contact
 from motionlens.ingest import frames, probe
@@ -107,6 +107,7 @@ def run(video: str | Path, cfg: Config, detect: Detector | None = None) -> Path:
     writer = None
     prev_gray = prev_boxes = None
     static = static_mask(video)
+    overlays = OverlayWatch(overlay_regions(static))
     scene_id = 0
     start = time.perf_counter()
 
@@ -116,6 +117,7 @@ def run(video: str | Path, cfg: Config, detect: Detector | None = None) -> Path:
             balls += [(frame_id, *c) for c in find_ball(image).tolist()]
 
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        overlays.add(frame_id, gray)
         G = None if prev_gray is None else interframe(prev_gray, gray, prev_boxes, static)
         if G is None and prev_gray is not None:
             scene_id += 1
@@ -172,6 +174,9 @@ def run(video: str | Path, cfg: Config, detect: Detector | None = None) -> Path:
         schema={"frame_id": pl.Int64, "track_id": pl.Int64,
                 "l": pl.Float64, "a": pl.Float64, "b": pl.Float64},
     ).write_parquet(out / "appearance.parquet")  # fmt: skip
+    pl.DataFrame(overlays.rows, schema={"frame_id": pl.Int64, "region": pl.Int32, "x": pl.Int32,
+                 "y": pl.Int32, "w": pl.Int32, "h": pl.Int32, "strong_pixels": pl.Int32},
+                 orient="row").write_parquet(out / "overlay_changes.parquet")  # fmt: skip
     if find_ball is not None:
         pl.DataFrame(balls, schema=CANDIDATES, orient="row").write_parquet(out / "ball_candidates.parquet")
 
