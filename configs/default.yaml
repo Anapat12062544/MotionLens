@@ -1,0 +1,34 @@
+# Every key maps to a field of motionlens.config.Config; an unknown key is an error.
+# Pass it before the command: uv run motionlens --config configs/default.yaml track clip.mp4
+
+# --- bronze: detection and tracking ---
+weights: yolo11n.pt      # pretrained name or a path to custom-trained weights
+device: auto             # auto = mps if available, else cpu. Or: cpu | mps | cuda:0
+conf: 0.25               # detection confidence threshold
+imgsz: 1280              # broadcast players are small; 640 loses many of them
+classes: [0, 32]         # COCO ids: person, sports ball. null = every class the model knows
+tracker: bytetrack.yaml  # or botsort.yaml (adds camera-motion compensation, slower)
+stride: 1                # process every Nth frame
+max_frames: null         # stop after N processed frames (null = whole clip)
+out_dir: data
+annotated_video: true
+
+# --- silver: calibration. Distances are in the calibration's world units (yards for football) ---
+calibration_max_rmse: 1.0     # a keyframe whose landmark fit is worse is rejected
+max_reprojection_error: 1.5   # rows above this are flagged unreliable
+max_propagate_frames: 150     # how far a homography may be carried from a keyframe
+bounds_margin: 5.0            # allowed distance outside the calibration's bounds
+airborne_classes: [sports ball]
+
+# --- silver: groups and trajectories ---
+teams: 2                 # colour clusters for group_id; 0 disables
+group_class: person
+max_gap_frames: 10       # longest gap bridged by interpolation
+smooth_window: 9         # Savitzky-Golay window in frames; below 5 disables smoothing
+max_speed: 12.0          # world units per second; faster is flagged unreliable
+
+# --- gold ---
+grid_cell: 2.0           # occupancy cell size
+proximity_radius: 5.0
+movement_clusters: 4
+domain: football         # null = core analytics only
