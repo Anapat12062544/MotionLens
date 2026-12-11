@@ -4,6 +4,8 @@ Turns video into structured spatiotemporal data: detect entities, track them, pr
 them onto a top-down ground plane, and analyse how they move. Football (soccer)
 broadcast footage is the reference case; the core knows nothing about football.
 
+![The dashboard playing a clip: broadcast footage on the left, player positions on the pitch on the right](docs/dashboard.gif)
+
 **Status.** Every stage runs end to end and is tested against a synthetic clip with
 known ground truth (panning, zooming camera). It has **not** been validated on real
 broadcast footage yet, so no accuracy on real video is claimed.
