@@ -2,7 +2,6 @@ import argparse
 import logging
 import subprocess
 import sys
-from dataclasses import replace
 from pathlib import Path
 
 from motionlens.config import load
@@ -58,7 +57,7 @@ def main() -> None:
         from motionlens import autokey, calibrate, stages
 
         path = args.calibration or root / "calibrations" / f"{args.video_id}.json"
-        added = autokey.run(args.video_id, path, root, stages.markings(calibrate.load(path), cfg),
+        added = autokey.run(args.video_id, path, root, stages.markings(calibrate.load(path)),
                             args.step)  # fmt: skip
         print(f"{len(added)} auto keyframes added to {path}. Check them in the dashboard's "
               "Debug mode before trusting the result.")
@@ -83,7 +82,6 @@ def main() -> None:
         from motionlens.synthetic import make_demo
 
         video, calibration, detect, _ = make_demo(root / "demo")
-        cfg = replace(cfg, domain="football")
         track.run(video, cfg, detect)
         stages.silver("demo", calibration, cfg)
         stages.gold("demo", cfg)

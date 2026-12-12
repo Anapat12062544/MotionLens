@@ -24,7 +24,7 @@ class Config:
     max_reprojection_error: float = 1.5  # rows above this are flagged unreliable
     max_propagate_frames: int = 150  # processed frames a homography may be carried from a keyframe
     drift_per_frame: float = 0.05  # assumed error growth per frame carried from one keyframe only
-    check_lines: bool = True  # check each frame's calibration against the domain's field markings
+    check_lines: bool = True  # check each frame's calibration against the sport's field markings
     max_line_error_px: float = 8.0  # frames whose markings miss their lines by more are unreliable
     contact: str = "head"  # ground contact: "bottom" of the box, or "head" + steadied box height
     bounds_margin: float = 5.0  # allowed distance outside the calibration's bounds
@@ -47,13 +47,10 @@ class Config:
     grid_cell: float = 2.0  # occupancy cell size
     proximity_radius: float = 5.0
     movement_clusters: int = 4
-    domain: str | None = None  # "football" (soccer) adds formation, separation, pitch zones
 
     def __post_init__(self):
         if self.stride < 1:
             raise ValueError(f"stride must be >= 1, got {self.stride}")
-        if self.domain not in (None, "football"):
-            raise ValueError(f"unknown domain: {self.domain}")
         if self.smoother not in ("kalman", "savgol", "none"):
             raise ValueError(f"smoother must be kalman, savgol or none, got {self.smoother}")
         if self.contact not in ("bottom", "head"):

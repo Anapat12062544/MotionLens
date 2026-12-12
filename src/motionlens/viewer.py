@@ -11,7 +11,6 @@ import base64
 import json
 import shutil
 import subprocess
-from dataclasses import replace
 from pathlib import Path
 
 import cv2
@@ -86,8 +85,6 @@ def payload(root: str | Path, video_id: str, cfg: Config) -> dict:
     bronze = root / "bronze" / video_id
     silver_dir = root / "silver" / video_id
     run = json.loads((bronze / "run.json").read_text())
-    if cfg.domain is None:  # draw the field of the domain the clip was tracked with
-        cfg = replace(cfg, domain=run["config"].get("domain"))
     calibrated = (silver_dir / "observations.parquet").exists()
     obs = pl.read_parquet((silver_dir if calibrated else bronze) / "observations.parquet")
     for c in ("segment_id",):
@@ -184,7 +181,7 @@ def payload(root: str | Path, video_id: str, cfg: Config) -> dict:
             })  # fmt: skip
 
     bounds = cal.get("bounds") or None
-    lines = [np.round(m, 2).tolist() for m in markings(cal, cfg)] if bounds else []
+    lines = [np.round(m, 2).tolist() for m in markings(cal)] if bounds else []
     return {
         "video_id": video_id,
         "fps": run["video"]["fps"], "width": run["video"]["width"], "height": run["video"]["height"],

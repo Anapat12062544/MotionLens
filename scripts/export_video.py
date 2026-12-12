@@ -17,8 +17,9 @@ import numpy as np
 import polars as pl
 from PIL import Image, ImageDraw, ImageFont
 
-from motionlens import football, viewer
+from motionlens import viewer
 from motionlens.ingest import frames
+from motionlens.registry import PITCH_RULES, get
 
 W, H = 1080, 1350
 BG, TEXT, MUTED, ACCENT = "#141619", "#d5dae0", "#8b949d", "#e2b45a"
@@ -81,7 +82,7 @@ def main(video_id: str, root: Path = Path("data")) -> Path:
         if (i // 10) % 2 == 0:
             a, b = to_pitch([[i, 68], [min(i + 10, 105), 0]]).astype(int)
             cv2.rectangle(base, tuple(a), tuple(b), bgr("#1d2824"), -1)
-    for line in football.markings():
+    for line in get(PITCH_RULES).markings(105.0, 68.0):
         cv2.polylines(base, [to_pitch(line).astype(np.int32)], False, (150, 162, 156), 2, cv2.LINE_AA)
     img = Image.fromarray(base[..., ::-1].copy())
     d = ImageDraw.Draw(img)

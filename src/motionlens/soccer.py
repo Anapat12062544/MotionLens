@@ -1,4 +1,4 @@
-"""Association football (soccer) reference analyses. Everything sport-specific lives here.
+"""Association football (soccer), as a sport implementation.
 
 Coordinates: metres. x runs 0-105 along the pitch (goal lines at 0 and 105),
 y runs 0-68 across it. Real pitches vary (100-110 x 64-75 m): a clip's own size
@@ -9,6 +9,7 @@ import numpy as np
 import polars as pl
 
 from motionlens.analytics import trusted
+from motionlens.sport import GoldInputs, Sport
 
 BOUNDS = [0.0, 0.0, 105.0, 68.0]
 
@@ -268,3 +269,56 @@ def goals(ball: pl.DataFrame, obs: pl.DataFrame, changes: list[int], bounds: lis
             rows.append((int(f[i]), None, a[0], "possible", a[1] + "; no scoreboard change seen",
                          float(xy[i, 0]), float(xy[i, 1]), *last_touch(int(f[i]))))  # fmt: skip
     return pl.DataFrame(rows, schema=GOALS_SCHEMA, orient="row").sort("frame_id")
+
+
+def apply_labels(df: pl.DataFrame, clusters: dict[int, int], bounds: list[float],
+                 group_class: str, max_error: float | None) -> pl.DataFrame:  # fmt: skip
+    """Rename people who wear neither team's colours, and drop bystanders from teams.
+
+    Off the pitch beats every other reading (a camera operator behind the goal is
+    not a goalkeeper), except that officials get more room: an assistant referee
+    runs outside the touchline."""
+    named = roles(df, clusters, bounds)
+    people = df.filter(pl.col("entity_class") == group_class)
+    far = set(bystanders(people, bounds, 3.0, max_error=max_error))
+    near = set(bystanders(people, bounds, 1.0, max_error=max_error))
+    named |= {t: "bystander" for t in near if named.get(t) != "referee" or t in far}
+    return df.with_columns(
+        pl.col("track_id").replace_strict(named, default=None, return_dtype=pl.String)
+        .fill_null(pl.col("entity_class")).alias("entity_class")
+    ).with_columns(  # a bystander in team colours is still not in the team
+        pl.when(pl.col("entity_class") == "bystander").then(None)
+        .otherwise(pl.col("group_id")).alias("group_id")
+    )  # fmt: skip
+
+
+class Soccer(Sport):
+    key = "soccer"
+    units = "metres"
+    bounds = BOUNDS
+
+    def markings(self, length: float, width: float) -> list[np.ndarray]:
+        return markings(length, width)
+
+    def zones(self, length: float, width: float) -> dict[str, list[float]]:
+        return zones(length, width)
+
+    def label_others(
+        self, df: pl.DataFrame, clusters: dict[int, int], bounds: list[float],
+        group_class: str, max_error: float | None,
+    ) -> pl.DataFrame:  # fmt: skip
+        return apply_labels(df, clusters, bounds, group_class, max_error)
+
+    def analyses(self, df: pl.DataFrame, inputs: GoldInputs) -> dict[str, pl.DataFrame]:
+        return {"separation": separation(df), "formation": formation(df)}
+
+    def events(self, df: pl.DataFrame, inputs: GoldInputs) -> dict[str, pl.DataFrame]:
+        ball_path = inputs.silver / "ball.parquet"
+        overlay = inputs.bronze / "overlay_changes.parquet"
+        if not (ball_path.exists() and overlay.exists()):
+            return {}
+        changes = score_changes(pl.read_parquet(overlay), inputs.fps)
+        return {"goals": goals(pl.read_parquet(ball_path), df, changes, inputs.bounds, inputs.fps)}
+
+
+implementation = Soccer()

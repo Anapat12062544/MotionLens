@@ -6,7 +6,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from motionlens import football, stages, track
+from motionlens import soccer, stages, track
 from motionlens.analytics import trusted
 from motionlens.annotate import save_keyframe
 from motionlens.config import Config
@@ -20,7 +20,7 @@ FPS = 30.0
 def demo(tmp_path_factory):
     root = tmp_path_factory.mktemp("demo")
     video, calibration, detect, truth = make_demo(root, size=(960, 540), n_frames=120, fps=FPS)
-    cfg = Config(out_dir=str(root), domain="football")
+    cfg = Config(out_dir=str(root))
     track.run(video, cfg, detect)
     stages.silver("demo", calibration, cfg)
     stages.gold("demo", cfg)
@@ -140,7 +140,7 @@ def test_formation_reads_lines_from_depth():
         "video_id": "v", "frame_id": 0, "group_id": "a", "quality_flag": "ok",
         "track_id": range(len(xs)), "world_x": [float(x) for x in xs], "world_y": 34.0,
     })  # fmt: skip
-    out = football.formation(df, lines=4)
+    out = soccer.formation(df, lines=4)
     assert out["shape"][0] == "1-4-3-3"
     assert out.sort("track_id")["line"].to_list() == [0, 1, 1, 1, 1, 2, 2, 2, 3, 3, 3]
 
@@ -167,23 +167,23 @@ def test_auto_keyframes_follow_the_pan_from_one_hand_keyframe(demo):
     cal["keyframes"] = cal["keyframes"][:1]
     path = root / "auto.json"
     path.write_text(json.dumps(cal))
-    added = autokey.run("demo", path, root, stages.markings(cal, cfg), step=10)
+    added = autokey.run("demo", path, root, stages.markings(cal), step=10)
     after = json.loads(path.read_text())["keyframes"]
     assert after[0] == cal["keyframes"][0]  # the hand keyframe is untouched
     assert len(added) >= 6 and max(added) >= 100
     assert all(k["source"] == "auto" for k in after[1:])
     # Carried at most 12 frames from a keyframe, positions still match the truth.
-    strict = Config(out_dir=cfg.out_dir, domain="football", max_propagate_frames=12)
+    strict = Config(out_dir=cfg.out_dir, max_propagate_frames=12)
     df = trusted(pl.read_parquet(stages.silver("demo", path, strict) / "observations.parquet"))
     assert df["frame_id"].max() >= 100
     assert np.percentile(_error(df, truth), 95) < 1.0
     # A second run rebuilds the auto keyframes instead of piling them up.
-    assert autokey.run("demo", path, root, stages.markings(cal, cfg), step=10) == added
+    assert autokey.run("demo", path, root, stages.markings(cal), step=10) == added
 
 
 def test_officials_and_goalkeepers_are_not_put_in_a_team():
     """Two kits of 6, a referee and an assistant in a third colour, a goalkeeper in a fourth."""
-    from motionlens import football
+    from motionlens import soccer
     from motionlens.schema import OBSERVATION_SCHEMA, empty_row
 
     kits = {"red": (120, 190, 170), "dark": (50, 130, 130), "official": (180, 118, 105),
@@ -207,9 +207,9 @@ def test_officials_and_goalkeepers_are_not_put_in_a_team():
     assert len({group[t] for t in range(1, 7)}) == 1 and len({group[t] for t in range(7, 13)}) == 1
     assert group[1] != group[7] and None not in (group[1], group[7])
     assert [group[t] for t in (13, 14, 15)] == [None, None, None]
-    assert football.roles(df, others, football.BOUNDS) == {13: "referee", 14: "referee", 15: "goalkeeper"}
+    assert soccer.roles(df, others, soccer.BOUNDS) == {13: "referee", 14: "referee", 15: "goalkeeper"}
     # A camera operator behind the goal line, dressed like the dark team, is nobody's player.
     camera = df.filter(pl.col("track_id") == 7).with_columns(
         pl.lit(99, pl.Int64).alias("track_id"), pl.lit(-3.0).alias("world_x")
     )
-    assert football.bystanders(pl.concat([df, camera]), football.BOUNDS) == [99]
+    assert soccer.bystanders(pl.concat([df, camera]), soccer.BOUNDS) == [99]

@@ -8,11 +8,12 @@ import numpy as np
 import polars as pl
 from scipy.cluster.vq import kmeans2
 
-from motionlens import analytics, ball, calibrate, football, trajectory
+from motionlens import analytics, ball, calibrate, registry, trajectory
 from motionlens.config import Config
 from motionlens.geometry import project, steady_contact
 from motionlens.ingest import frames
 from motionlens.schema import OBSERVATION_SCHEMA, validate
+from motionlens.sport import GoldInputs
 
 log = logging.getLogger("motionlens")
 
@@ -90,12 +91,11 @@ def assign_groups(
     return df, others
 
 
-def markings(cal: dict, cfg: Config) -> list[np.ndarray]:
-    """The domain's field markings in calibration coordinates (empty if none)."""
-    if cfg.domain != "football":
-        return []
-    x1, y1, x2, y2 = cal.get("bounds") or football.BOUNDS
-    return [m + [x1, y1] for m in football.markings(x2 - x1, y2 - y1)]
+def markings(cal: dict) -> list[np.ndarray]:
+    """The sport's field markings in calibration coordinates (empty if it has none)."""
+    sport = registry.for_calibration(cal)
+    x1, y1, x2, y2 = cal.get("bounds") or sport.bounds
+    return [m + [x1, y1] for m in sport.markings(x2 - x1, y2 - y1)]
 
 
 def ball_layer(cand: pl.DataFrame, table: pl.DataFrame, stride: int, cfg: Config,
@@ -147,7 +147,7 @@ def silver(video_id: str, calibration_path: str | Path, cfg: Config) -> Path:
         motion, calibrate.fit_keyframes(cal, cfg.calibration_max_rmse)
     )
     line_errors = {}
-    if cfg.check_lines and (lines := markings(cal, cfg)):
+    if cfg.check_lines and (lines := markings(cal)):
         boxes = {f: g.select("bbox_x1", "bbox_y1", "bbox_x2", "bbox_y2").to_numpy()
                  for (f,), g in obs.group_by("frame_id")}  # fmt: skip
         for f, _, image in frames(run["video"]["path"], stride, run["config"]["max_frames"]):
@@ -159,24 +159,11 @@ def silver(video_id: str, calibration_path: str | Path, cfg: Config) -> Path:
     df = calibrate.project_observations(obs, homographies, cal, cfg, line_errors)
     if cfg.teams:
         df, others = assign_groups(df, pl.read_parquet(bronze / "appearance.parquet"), cfg)
-        if cfg.domain == "football":
-            bounds = cal.get("bounds") or football.BOUNDS
-            roles = football.roles(df, others, bounds)
-            # Off the pitch beats every other reading (a camera operator behind the
-            # goal is not a goalkeeper), except that officials get more room: an
-            # assistant referee runs outside the touchline.
-            people = df.filter(pl.col("entity_class") == cfg.group_class)
-            err = cfg.max_reprojection_error
-            far = set(football.bystanders(people, bounds, 3.0, max_error=err))
-            near = set(football.bystanders(people, bounds, 1.0, max_error=err))
-            roles |= {t: "bystander" for t in near if roles.get(t) != "referee" or t in far}
-            df = df.with_columns(
-                pl.col("track_id").replace_strict(roles, default=None, return_dtype=pl.String)
-                .fill_null(pl.col("entity_class")).alias("entity_class")
-            ).with_columns(  # a bystander in team colours is still not in the team
-                pl.when(pl.col("entity_class") == "bystander").then(None)
-                .otherwise(pl.col("group_id")).alias("group_id")
-            )  # fmt: skip
+        sport = registry.for_calibration(cal)
+        df = sport.label_others(
+            df, others, cal.get("bounds") or sport.bounds,
+            cfg.group_class, cfg.max_reprojection_error,
+        )  # fmt: skip
     df = trajectory.build(df, cfg, fps, stride)
     validate(df)
     df.write_parquet(out / "observations.parquet")
@@ -230,17 +217,13 @@ def gold(video_id: str, cfg: Config) -> Path:
         "proximity": analytics.proximity(df, cfg.proximity_radius),
         "group_shape": analytics.group_shape(df),
     }
-    if cfg.domain == "football":
-        x1, y1, x2, y2 = cal.get("bounds") or football.BOUNDS
-        zones = football.zones(x2 - x1, y2 - y1) | zones
-        tables["separation"] = football.separation(df)
-        tables["formation"] = football.formation(df)
-        bronze, silver_dir = root / "bronze" / video_id, root / "silver" / video_id
-        if (silver_dir / "ball.parquet").exists() and (bronze / "overlay_changes.parquet").exists():
-            fps = run["video"]["fps"]  # frame_id counts source frames whatever the stride
-            changes = football.score_changes(pl.read_parquet(bronze / "overlay_changes.parquet"), fps)
-            tables["goals"] = football.goals(pl.read_parquet(silver_dir / "ball.parquet"), df, changes,
-                                             cal.get("bounds") or football.BOUNDS, fps)  # fmt: skip
+    sport = registry.for_calibration(cal)
+    x1, y1, x2, y2 = cal.get("bounds") or sport.bounds
+    zones = sport.zones(x2 - x1, y2 - y1) | zones
+    inputs = GoldInputs(bounds=[x1, y1, x2, y2], fps=run["video"]["fps"],
+                        bronze=root / "bronze" / video_id, silver=root / "silver" / video_id)  # fmt: skip
+    tables |= sport.analyses(df, inputs)
+    tables |= sport.events(df, inputs)
     if zones:
         tables["zone_events"] = analytics.zone_events(df, zones)
 

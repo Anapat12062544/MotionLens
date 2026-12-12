@@ -104,7 +104,7 @@ def score_demo() -> dict:
 
     with tempfile.TemporaryDirectory() as d:
         video, calibration, detect, truth = make_demo(d, size=(960, 540), n_frames=120, fps=30.0)
-        cfg = Config(out_dir=d, domain="football")
+        cfg = Config(out_dir=d)
         track.run(video, cfg, detect)
         stages.silver("demo", calibration, cfg)
         s = pl.read_parquet(Path(d) / "silver" / "demo" / "observations.parquet")

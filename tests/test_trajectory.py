@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 import polars as pl
 
-from motionlens import calibrate, football, trajectory
+from motionlens import calibrate, soccer, trajectory
 from motionlens.camera import static_mask
 from motionlens.config import Config
 from motionlens.geometry import steady_contact
@@ -87,14 +87,14 @@ def test_line_check_catches_a_drifted_calibration():
     W2I = cv2.getPerspectiveTransform(world, image)
     px = np.diag([1 / 10, 1 / 10, 1.0])  # field drawing: 10 px per metre
     field = np.full((681, 1051, 3), (40, 130, 40), np.uint8)
-    for m in football.markings():
+    for m in soccer.markings():
         cv2.polylines(field, [(m * 10).astype(np.int32)], False, (255, 255, 255), 3)
     frame = cv2.warpPerspective(field, W2I @ px, size)
     bins, mask = calibrate.line_map(frame)
     H = np.linalg.inv(W2I)
-    good = calibrate.line_error(H, bins, mask, football.markings())
+    good = calibrate.line_error(H, bins, mask, soccer.markings())
     shifted = np.array([[1, 0, 3.0], [0, 1, 0], [0, 0, 1]]) @ H
-    bad = calibrate.line_error(shifted, bins, mask, football.markings())
+    bad = calibrate.line_error(shifted, bins, mask, soccer.markings())
     assert good < 2.0 and bad > Config().max_line_error_px
 
 
@@ -138,7 +138,7 @@ def test_goal_needs_the_ball_going_in_and_says_what_it_rests_on():
         schema={"frame_id": pl.Int64, "region": pl.Int32, "x": pl.Int32, "y": pl.Int32,
                 "w": pl.Int32, "h": pl.Int32, "strong_pixels": pl.Int32}, orient="row",
     )  # fmt: skip
-    changes = football.score_changes(overlay, FPS)
+    changes = soccer.score_changes(overlay, FPS)
     assert changes == [60]
     # Ball runs at the high-x goal and is last seen 2 m out, moving in, at frame 40.
     f = np.arange(20, 41)
@@ -147,9 +147,9 @@ def test_goal_needs_the_ball_going_in_and_says_what_it_rests_on():
     obs = pl.DataFrame(schema={"frame_id": pl.Int64, "track_id": pl.Int64, "group_id": pl.String,
                                "world_x": pl.Float64, "world_y": pl.Float64,
                                "quality_flag": pl.String, "entity_class": pl.String})  # fmt: skip
-    g = football.goals(ball, obs, changes, football.BOUNDS, FPS)
+    g = soccer.goals(ball, obs, changes, soccer.BOUNDS, FPS)
     assert g.height == 1 and g["status"][0] == "confirmed"
     assert g["frame_id"][0] == 40 and g["goal_end"][0] == "high_x"
     # The same score change without the ball going in is reported as such.
     away = ball.with_columns(pl.lit(50.0).alias("world_x"))
-    assert football.goals(away, obs, changes, football.BOUNDS, FPS)["status"][0] == "score_change_only"
+    assert soccer.goals(away, obs, changes, soccer.BOUNDS, FPS)["status"][0] == "score_change_only"

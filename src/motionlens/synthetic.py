@@ -1,4 +1,4 @@
-"""A synthetic football (soccer) clip with known ground truth.
+"""A synthetic clip with known ground truth.
 
 Used by the tests and by `motionlens demo` to exercise every stage without real
 footage or a detection model: the camera pans and zooms over a textured field
@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 
 from motionlens.geometry import project
+from motionlens.registry import PITCH_RULES
 
 PX_PER_METRE = 10
 DROPPED_TRACK, DROPPED_FRAMES = 3, range(60, 66)  # one simulated occlusion
@@ -110,7 +111,7 @@ def make_demo(
     calibration = out_dir / "demo_calibration.json"
     calibration.write_text(json.dumps({
         "calibration_id": "demo", "video_id": "demo", "units": "metres",
-        "bounds": [0, 0, 105, 68],
+        "rules": PITCH_RULES, "bounds": [0, 0, 105, 68],
         "keyframes": [landmarks(0), landmarks(n_frames - 1)],
     }, indent=1))  # fmt: skip
     return video, calibration, lambda frame_id, image: detections[frame_id], truth

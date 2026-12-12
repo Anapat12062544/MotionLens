@@ -14,7 +14,7 @@ max_frames: null         # stop after N processed frames (null = whole clip)
 out_dir: data
 annotated_video: true
 
-# --- silver: calibration. Distances are in the calibration's world units (metres for football) ---
+# --- silver: calibration. Distances are in the calibration's world units ---
 calibration_max_rmse: 1.0     # a keyframe whose landmark fit is worse is rejected
 max_reprojection_error: 1.5   # rows above this are flagged unreliable
 max_propagate_frames: 150     # how far a homography may be carried from a keyframe
@@ -42,4 +42,3 @@ max_speed: 12.0          # world units per second; faster is flagged unreliable
 grid_cell: 2.0           # occupancy cell size
 proximity_radius: 5.0
 movement_clusters: 4
-domain: football         # association football (soccer). null = core analytics only
