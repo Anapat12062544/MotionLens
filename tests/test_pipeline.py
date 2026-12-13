@@ -10,7 +10,7 @@ from motionlens import soccer, stages, track
 from motionlens.analytics import trusted
 from motionlens.annotate import save_keyframe
 from motionlens.config import Config
-from motionlens.schema import validate
+from motionlens.schema import OBSERVATION_SCHEMA, empty_row, validate
 from motionlens.synthetic import DROPPED_FRAMES, DROPPED_TRACK, make_demo
 
 FPS = 30.0
@@ -213,3 +213,84 @@ def test_officials_and_goalkeepers_are_not_put_in_a_team():
         pl.lit(99, pl.Int64).alias("track_id"), pl.lit(-3.0).alias("world_x")
     )
     assert soccer.bystanders(pl.concat([df, camera]), soccer.BOUNDS) == [99]
+
+
+def test_american_football_gold_tables(tmp_path):
+    """Silver to gold with american_football rules.
+
+    Two lines stand still for 1 s, then run through each other. A receiver in
+    neither group runs into the near end zone. One track is missing for longer
+    than a trajectory will bridge, so that stretch becomes two segments.
+    """
+    fps, n = 30.0, 120
+    video_id = "play"
+    bronze = tmp_path / "bronze" / video_id
+    bronze.mkdir(parents=True)
+    y0 = np.linspace(10, 44, 6)
+    players = [(i + 1, "group_0", 50.0, float(y), 5.0) for i, y in enumerate(y0)]
+    players += [(i + 7, "group_1", 60.0, float(y) + 2.5, -5.0) for i, y in enumerate(y0)]
+    players.append((13, None, 22.0, 26.0, -7.0))  # into the low end zone after the snap
+    gap_track, gap = 3, range(50, 80)
+    rows = []
+    for frame_id in range(n):
+        moved = max(frame_id / fps - 1.0, 0.0)
+        for track_id, group, x0, y, vx in players:
+            if track_id == gap_track and frame_id in gap:
+                continue
+            rows.append(empty_row() | {
+                "video_id": video_id, "scene_id": 0, "frame_id": frame_id,
+                "timestamp_ms": frame_id * 1000.0 / fps, "track_id": track_id,
+                "entity_class": "person", "group_id": group,
+                "bbox_x1": 0.0, "bbox_y1": 0.0, "bbox_x2": 4.0, "bbox_y2": 8.0,
+                "detection_confidence": 0.9, "image_x": x0 + vx * moved, "image_y": y,
+                "position_source": "observed", "quality_flag": "uncalibrated",
+            })  # fmt: skip
+    pl.DataFrame(rows, schema=OBSERVATION_SCHEMA).write_parquet(bronze / "observations.parquet")
+    eye = np.eye(3).ravel().tolist()
+    pl.DataFrame(
+        [{"frame_id": f, "scene_id": 0, "g": None if f == 0 else eye} for f in range(n)],
+        schema={"frame_id": pl.Int64, "scene_id": pl.Int32, "g": pl.List(pl.Float64)},
+    ).write_parquet(bronze / "camera_motion.parquet")
+    (bronze / "run.json").write_text(json.dumps({
+        "video": {"video_id": video_id, "path": "", "fps": fps, "width": 1, "height": 1,
+                  "frame_count": n},
+        "config": {"stride": 1},
+    }))  # fmt: skip
+    marks = [[0, 0], [60, 0], [120, 0], [0, 53], [60, 53], [120, 53], [30, 26], [90, 26]]
+    calibration = tmp_path / "play_calibration.json"
+    calibration.write_text(json.dumps({
+        "calibration_id": "play", "video_id": video_id, "units": "yards",
+        "rules": "american_football", "bounds": [0, 0, 120, 53.33],
+        "keyframes": [
+            {"frame_id": 0, "image_points": marks, "world_points": marks},
+            {"frame_id": n - 1, "image_points": marks, "world_points": marks},
+        ],
+    }))
+    # Ground contact is already the image point. Savitzky–Golay leaves the 1 s
+    # standstill quiet enough for the snap to land on that second.
+    cfg = Config(out_dir=str(tmp_path), teams=0, check_lines=False, contact="bottom",
+                 smoother="savgol")  # fmt: skip
+    stages.silver(video_id, calibration, cfg)
+    stages.gold(video_id, cfg)
+
+    silver = pl.read_parquet(tmp_path / "silver" / video_id / "observations.parquet")
+    trusted_rows = silver.filter(pl.col("quality_flag") == "ok")
+    assert trusted_rows.height > 0 and trusted_rows["reprojection_error"].null_count() == 0
+    split = silver.filter(pl.col("track_id") == gap_track)
+    assert split.drop_nulls("segment_id")["segment_id"].n_unique() == 2
+    assert not set(gap) & set(split["frame_id"].to_list())
+
+    gold = tmp_path / "gold" / video_id
+    formation = pl.read_parquet(gold / "formation.parquet")
+    assert abs(formation["frame_id"][0] - fps) <= 6  # the lines start moving at 1 s
+    assert abs(formation["line_of_scrimmage_x"][0] - 55) < 1.5
+    assert set(formation.drop_nulls("group_id")["group_id"]) == {"group_0", "group_1"}
+
+    separation = pl.read_parquet(gold / "separation.parquet")
+    assert separation.filter(pl.col("frame_id") == 0)["separation"].min() > 8
+    assert separation["separation"].min() < 3
+    assert pl.read_parquet(gold / "routes.parquet")["seconds_after_snap"].min() == 0
+    entered = pl.read_parquet(gold / "zone_events.parquet").filter(
+        (pl.col("zone") == "end_zone_low_x") & (pl.col("event") == "enter")
+    )
+    assert entered.height >= 1 and set(entered["track_id"]) == {13}
