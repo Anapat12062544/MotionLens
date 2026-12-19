@@ -16,6 +16,13 @@ from motionlens.sport import GoldInputs, Sport
 log = logging.getLogger("motionlens")
 
 BOUNDS = [0.0, 0.0, 120.0, 53.33]
+# README landmark table: NFL hashes 70 ft 9 in from each sideline; college 60 ft.
+NFL_HASHES = (23.58, 29.75)
+COLLEGE_HASHES = (20.0, 33.33)
+HASH_LENGTH = 2.0 / 3.0  # 2 feet, along the field
+NUMBER_FROM_SIDELINE = 12.0
+GOAL_POST_SPAN = 18.5 / 3.0  # NFL uprights, 18 ft 6 in
+GOAL_POST_DEPTH = 1.0
 
 
 def zones(length: float = 120.0, width: float = 53.33) -> dict[str, list[float]]:
@@ -30,13 +37,63 @@ def zones(length: float = 120.0, width: float = 53.33) -> dict[str, list[float]]
 ZONES = zones()
 
 
+def _scale(length: float, width: float) -> tuple[float, float]:
+    return length / 120.0, width / 53.33
+
+
+def yard_number(x: float, length: float = 120.0) -> int | None:
+    """Distance in yards from the nearer goal line, or None outside the playing field."""
+    scale = length / 120.0
+    goal_low, goal_high = 10.0 * scale, length - 10.0 * scale
+    if x < goal_low - 1e-9 or x > goal_high + 1e-9:
+        return None
+    return round(min(x - goal_low, goal_high - x) / scale)
+
+
+def yard_lines(length: float = 120.0, width: float = 53.33) -> list[dict]:
+    """Every 5-yard line from goal line to goal line, with the marks that identify it.
+
+    Parallel yard lines share the same hash-mark y positions, so the painted
+    number (and `x`) is what tells the two "30" lines apart."""
+    sx, sy = _scale(length, width)
+    hashes = {
+        "nfl": [NFL_HASHES[0] * sy, NFL_HASHES[1] * sy],
+        "college": [COLLEGE_HASHES[0] * sy, COLLEGE_HASHES[1] * sy],
+    }
+    number_y = [NUMBER_FROM_SIDELINE * sy, width - NUMBER_FROM_SIDELINE * sy]
+    out = []
+    for i in range(21):
+        x = (10.0 + 5.0 * i) * sx
+        number = yard_number(x, length)
+        painted = number if number and number % 10 == 0 else None
+        out.append({
+            "x": x,
+            "yard_number": number,
+            "painted_number": painted,
+            "hash_marks": hashes,
+            "number_spots": [[x, y] for y in number_y],
+        })
+    return out
+
+
+def labels(length: float = 120.0, width: float = 53.33) -> list[dict]:
+    """Yard numbers painted on both sides of the field: 10, 20, 30, 40, 50, 40, 30, 20, 10."""
+    return [
+        {"text": str(line["painted_number"]), "x": spot[0], "y": spot[1]}
+        for line in yard_lines(length, width)
+        if line["painted_number"] is not None
+        for spot in line["number_spots"]
+    ]
+
+
 def markings(length: float = 120.0, width: float = 53.33, step: float = 1.0) -> list[np.ndarray]:
     """Field markings as world polylines (each (n, 2), points every `step` yards).
 
-    Sidelines, end lines, and a yard line every 5 yards from goal line to goal
-    line. On the default field the goal lines sit 10 yards in from the end lines;
-    a different length keeps that proportion."""
-    scale = length / 120.0
+    Sidelines, end lines, a yard line every 5 yards from goal line to goal line,
+    NFL and college hash marks every yard, and goal posts on the end lines. On
+    the default field the goal lines sit 10 yards in from the end lines; a
+    different length keeps that proportion."""
+    sx, sy = _scale(length, width)
 
     def seg(a, b):
         n = max(int(np.hypot(b[0] - a[0], b[1] - a[1]) / step), 1) + 1
@@ -45,8 +102,21 @@ def markings(length: float = 120.0, width: float = 53.33, step: float = 1.0) -> 
     out = [seg((0, 0), (length, 0)), seg((length, 0), (length, width)),
            seg((length, width), (0, width)), seg((0, width), (0, 0))]  # fmt: skip
     for i in range(21):  # goal line to goal line, every 5 yards
-        x = (10.0 + 5.0 * i) * scale
+        x = (10.0 + 5.0 * i) * sx
         out.append(seg((x, 0.0), (x, width)))
+    half = HASH_LENGTH * sx / 2
+    hash_ys = [y * sy for y in (*NFL_HASHES, *COLLEGE_HASHES)]
+    for yard in range(10, 111):  # hash marks every yard, goal line to goal line
+        x = yard * sx
+        for y in hash_ys:
+            out.append(seg((x - half, y), (x + half, y)))
+    cy, span = width / 2, GOAL_POST_SPAN * sy / 2
+    depth = GOAL_POST_DEPTH * sx
+    for x, direction in ((0.0, -1.0), (length, 1.0)):
+        y1, y2 = cy - span, cy + span
+        out.append(seg((x, y1), (x, y2)))
+        out.append(seg((x, y1), (x + direction * depth, y1)))
+        out.append(seg((x, y2), (x + direction * depth, y2)))
     return out
 
 
@@ -136,6 +206,12 @@ class AmericanFootball(Sport):
 
     def markings(self, length: float, width: float) -> list[np.ndarray]:
         return markings(length, width)
+
+    def labels(self, length: float, width: float) -> list[dict]:
+        return labels(length, width)
+
+    def yard_lines(self, length: float, width: float) -> list[dict]:
+        return yard_lines(length, width)
 
     def zones(self, length: float, width: float) -> dict[str, list[float]]:
         return zones(length, width)

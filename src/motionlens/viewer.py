@@ -182,11 +182,29 @@ def payload(root: str | Path, video_id: str, cfg: Config) -> dict:
 
     bounds = cal.get("bounds") or None
     lines = [np.round(m, 2).tolist() for m in markings(cal)] if bounds else []
+    labels, zones, decorations = [], {}, None
+    if bounds:
+        from motionlens.registry import for_calibration
+
+        sport = for_calibration(cal)
+        x1, y1, x2, y2 = bounds
+        length, width = x2 - x1, y2 - y1
+        labels = [
+            {"text": lab["text"], "x": round(lab["x"] + x1, 2), "y": round(lab["y"] + y1, 2)}
+            for lab in sport.labels(length, width)
+        ]
+        zones = {
+            name: [round(box[0] + x1, 2), round(box[1] + y1, 2),
+                   round(box[2] + x1, 2), round(box[3] + y1, 2)]
+            for name, box in sport.zones(length, width).items()
+        }
+        decorations = sport.decorations()
     return {
         "video_id": video_id,
         "fps": run["video"]["fps"], "width": run["video"]["width"], "height": run["video"]["height"],
         "frames": frames, "calibrated": calibrated, "units": cal.get("units", "units"),
-        "bounds": bounds, "markings": lines, "keyframes": keyframes,
+        "bounds": bounds, "markings": lines, "labels": labels, "zones": zones,
+        "decorations": decorations, "keyframes": keyframes,
         "max_line_error_px": cfg.max_line_error_px,
         "groups": _group_colours(obs, appearance), "neutral": NEUTRAL,
         "tracks": tracks, "rows": rows, "frame": per_frame, "ball": ball, "goals": goals,

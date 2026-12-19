@@ -98,6 +98,18 @@ def markings(cal: dict) -> list[np.ndarray]:
     return [m + [x1, y1] for m in sport.markings(x2 - x1, y2 - y1)]
 
 
+def yard_lines(cal: dict) -> list[dict]:
+    """The sport's yard-line identities in calibration coordinates."""
+    sport = registry.for_calibration(cal)
+    x1, y1, x2, y2 = cal.get("bounds") or sport.bounds
+    out = []
+    for line in sport.yard_lines(x2 - x1, y2 - y1):
+        hashes = {k: [v + y1 for v in vs] for k, vs in line["hash_marks"].items()}
+        spots = [[p[0] + x1, p[1] + y1] for p in line["number_spots"]]
+        out.append({**line, "x": line["x"] + x1, "hash_marks": hashes, "number_spots": spots})
+    return out
+
+
 def ball_layer(cand: pl.DataFrame, table: pl.DataFrame, stride: int, cfg: Config,
                bounds: list | None, fps: float) -> pl.DataFrame:  # fmt: skip
     """The ball's image track and its ground projection (exact only while it rolls).
@@ -152,7 +164,10 @@ def silver(video_id: str, calibration_path: str | Path, cfg: Config) -> Path:
                  for (f,), g in obs.group_by("frame_id")}  # fmt: skip
         for f, _, image in frames(run["video"]["path"], stride, run["config"]["max_frames"]):
             if (h := calibrate.nearest(homographies.get(f, (None, None)))) is not None:
-                e = calibrate.line_error(h[0], *calibrate.line_map(image, boxes.get(f)), lines)
+                e = calibrate.line_error(
+                    h[0], *calibrate.line_map(image, boxes.get(f)), lines,
+                    yard_lines=yard_lines(cal), image=image,
+                )
                 if e is not None:
                     line_errors[f] = e
 

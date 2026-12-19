@@ -39,6 +39,21 @@ class Sport(ABC):
     def markings(self, length: float, width: float) -> list[np.ndarray]:
         """Painted lines as world polylines, origin at the field's low corner."""
 
+    def labels(self, length: float, width: float) -> list[dict]:
+        """Painted text as {text, x, y}, origin at the field's low corner."""
+        return []
+
+    def yard_lines(self, length: float, width: float) -> list[dict]:
+        """Parallel cross-field lines with the marks that tell them apart.
+
+        Empty when this sport has none. Each entry carries `x`, `yard_number`,
+        `painted_number`, `hash_marks` and `number_spots`."""
+        return []
+
+    def decorations(self) -> dict:
+        """Optional bird's-eye extras the markings do not already draw."""
+        return {}
+
     @abstractmethod
     def zones(self, length: float, width: float) -> dict[str, list[float]]:
         """Named rectangles [x1, y1, x2, y2], origin at the field's low corner."""

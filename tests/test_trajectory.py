@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 import polars as pl
 
-from motionlens import calibrate, soccer, trajectory
+from motionlens import american_football, calibrate, soccer, trajectory
 from motionlens.camera import static_mask
 from motionlens.config import Config
 from motionlens.geometry import steady_contact
@@ -96,6 +96,37 @@ def test_line_check_catches_a_drifted_calibration():
     shifted = np.array([[1, 0, 3.0], [0, 1, 0], [0, 0, 1]]) @ H
     bad = calibrate.line_error(shifted, bins, mask, soccer.markings())
     assert good < 2.0 and bad > Config().max_line_error_px
+
+
+def test_line_check_uses_hashes_and_numbers_to_tell_yard_lines_apart():
+    # Parallel yard lines look alike. A 5-yard shift still sits on yard-line
+    # paint; hash marks and painted numbers are what make that shift fail.
+    size = (960, 540)
+    world = np.float32([[20, 50], [100, 50], [95, 4], [25, 4]])
+    image = np.float32([[0, 0], [960, 0], [960, 540], [0, 540]])
+    W2I = cv2.getPerspectiveTransform(world, image)
+    px = np.diag([1 / 8, 1 / 8, 1.0])
+    field = np.full((int(53.33 * 8) + 1, 120 * 8 + 1, 3), (40, 130, 40), np.uint8)
+    for m in american_football.markings():
+        cv2.polylines(field, [(m * 8).astype(np.int32)], False, (255, 255, 255), 2)
+    for line in american_football.yard_lines():
+        if line["painted_number"] is None:
+            continue
+        for x, y in line["number_spots"]:
+            p = (np.array([x, y]) * 8).astype(int)
+            cv2.rectangle(field, (p[0] - 10, p[1] - 8), (p[0] + 10, p[1] + 8), (255, 255, 255), -1)
+    frame = cv2.warpPerspective(field, W2I @ px, size)
+    bins, mask = calibrate.line_map(frame)
+    H = np.linalg.inv(W2I)
+    markings = american_football.markings()
+    identities = american_football.yard_lines()
+    good = calibrate.line_error(H, bins, mask, markings, yard_lines=identities, image=frame)
+    shifted = np.array([[1, 0, 5.0], [0, 1, 0], [0, 0, 1]]) @ H
+    geometric = calibrate.line_error(shifted, bins, mask, markings)
+    bad = calibrate.line_error(shifted, bins, mask, markings, yard_lines=identities, image=frame)
+    assert good is not None and good < 3.0
+    assert geometric is not None and geometric < Config().max_line_error_px
+    assert bad is not None and bad > Config().max_line_error_px
 
 
 def test_static_overlay_is_masked(tmp_path):

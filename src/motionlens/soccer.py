@@ -300,6 +300,10 @@ class Soccer(Sport):
     def markings(self, length: float, width: float) -> list[np.ndarray]:
         return markings(length, width)
 
+    def decorations(self) -> dict:
+        """Corner arcs, goal frames and spots the pitch markings do not include."""
+        return {"corner_arc": 1.0, "goal_width": 7.32, "goal_depth": 2.0, "spots": True}
+
     def zones(self, length: float, width: float) -> dict[str, list[float]]:
         return zones(length, width)
 

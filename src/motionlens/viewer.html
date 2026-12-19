@@ -443,22 +443,43 @@ function drawBirdsEye() {
       }
     }
   }
+  if (D.zones) {
+    g.fillStyle = "rgba(12, 28, 20, 0.38)";
+    for (const box of Object.values(D.zones)) {
+      g.fillRect(bx(box[0]), by(box[3]), (box[2] - box[0]) * s, (box[3] - box[1]) * s);
+    }
+  }
   g.strokeStyle = "rgba(242, 245, 241, 0.88)"; g.lineWidth = lw; g.lineJoin = "round";
   for (const m of D.markings) { g.beginPath(); m.forEach(([x, y], k) => k ? g.lineTo(bx(x), by(y)) : g.moveTo(bx(x), by(y))); g.stroke(); }
+  const deco = D.decorations ?? { corner_arc: 1, goal_width: 7.32, goal_depth: 2, spots: true };
   if (D.markings.length) {
-    for (const [cx, cy0, a0] of [[X0, Y0, 0], [X0 + L, Y0, Math.PI / 2], [X0 + L, Y0 + W, Math.PI], [X0, Y0 + W, -Math.PI / 2]]) {
-      g.beginPath(); g.arc(bx(cx), by(cy0), 1 * s, -a0 - Math.PI / 2, -a0, false); g.stroke();  // corner arcs, 1 m
+    if (deco.corner_arc) {
+      const r = deco.corner_arc;
+      for (const [cx, cy0, a0] of [[X0, Y0, 0], [X0 + L, Y0, Math.PI / 2], [X0 + L, Y0 + W, Math.PI], [X0, Y0 + W, -Math.PI / 2]]) {
+        g.beginPath(); g.arc(bx(cx), by(cy0), r * s, -a0 - Math.PI / 2, -a0, false); g.stroke();
+      }
     }
     const cy = Y0 + W / 2;
-    for (const [gx, d] of [[X0, -1], [X0 + L, 1]]) {  // goals: 7.32 m wide, net 2 m deep
-      const x1 = bx(gx), x2 = bx(gx + d * 2), xa = Math.min(x1, x2), w = Math.abs(x2 - x1);
-      g.fillStyle = "rgba(242,245,241,0.12)"; g.fillRect(xa, by(cy + 3.66), w, 7.32 * s);
-      g.strokeRect(xa, by(cy + 3.66), w, 7.32 * s);
+    if (deco.goal_width) {
+      const gw = deco.goal_width, gd = deco.goal_depth || 2;
+      for (const [gx, d] of [[X0, -1], [X0 + L, 1]]) {
+        const x1 = bx(gx), x2 = bx(gx + d * gd), xa = Math.min(x1, x2), w = Math.abs(x2 - x1);
+        g.fillStyle = "rgba(242,245,241,0.12)"; g.fillRect(xa, by(cy + gw / 2), w, gw * s);
+        g.strokeRect(xa, by(cy + gw / 2), w, gw * s);
+      }
     }
-    g.fillStyle = "rgba(242, 245, 241, 0.9)";
-    for (const x of [X0 + 11, X0 + L - 11, X0 + L / 2]) { g.beginPath(); g.arc(bx(x), by(cy), Math.max(1.6, 0.2 * s), 0, 7); g.fill(); }
+    if (deco.spots) {
+      g.fillStyle = "rgba(242, 245, 241, 0.9)";
+      for (const x of [X0 + 11, X0 + L - 11, X0 + L / 2]) { g.beginPath(); g.arc(bx(x), by(cy), Math.max(1.6, 0.2 * s), 0, 7); g.fill(); }
+    }
   } else {
     g.strokeStyle = "rgba(242,245,241,.5)"; g.lineWidth = 1; g.strokeRect(px0, py0, L * s, W * s);
+  }
+  if (D.labels && D.labels.length) {
+    g.fillStyle = "rgba(242, 245, 241, 0.9)";
+    g.font = `${Math.max(10, 2.4 * s)}px -apple-system, system-ui, sans-serif`;
+    g.textAlign = "center"; g.textBaseline = "middle";
+    for (const lab of D.labels) g.fillText(String(lab.text), bx(lab.x), by(lab.y));
   }
   // scale: metre ticks along the near touchline and the left goal line, and a bar
   g.fillStyle = "#8b949d"; g.strokeStyle = "#5d656e"; g.lineWidth = 1; g.font = "10px -apple-system, system-ui, sans-serif";

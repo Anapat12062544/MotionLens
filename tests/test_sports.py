@@ -153,6 +153,58 @@ def test_gridiron_defaults_and_zones_scale():
     assert sum(np.allclose(line[:, 0], line[0, 0]) and 10 <= line[0, 0] <= 110 for line in lines) == 21
 
 
+def test_gridiron_marking_geometry_and_yard_line_identity():
+    sport = american_football.implementation
+    length, width = 120.0, 53.33
+    lines = sport.yard_lines(length, width)
+    assert [round(line["x"], 5) for line in lines] == [10.0 + 5.0 * i for i in range(21)]
+    assert [line["yard_number"] for line in lines] == [
+        0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 45, 40, 35, 30, 25, 20, 15, 10, 5, 0,
+    ]
+    painted = [(line["x"], line["painted_number"]) for line in lines if line["painted_number"]]
+    assert painted == [
+        (20.0, 10), (30.0, 20), (40.0, 30), (50.0, 40), (60.0, 50),
+        (70.0, 40), (80.0, 30), (90.0, 20), (100.0, 10),
+    ]
+    thirties = [line for line in lines if line["painted_number"] == 30]
+    assert [line["x"] for line in thirties] == [40.0, 80.0]
+    for line in lines:
+        assert line["hash_marks"]["nfl"] == pytest.approx([23.58, 29.75])
+        assert line["hash_marks"]["college"] == pytest.approx([20.0, 33.33])
+        assert line["number_spots"] == [[line["x"], 12.0], [line["x"], pytest.approx(41.33)]]
+    labels = sport.labels(length, width)
+    assert [lab["text"] for lab in labels[::2]] == ["10", "20", "30", "40", "50", "40", "30", "20", "10"]
+    markings = sport.markings(length, width)
+    hash_ys = {round(float(m[0, 1]), 2) for m in markings if np.allclose(m[:, 1], m[0, 1]) and m[:, 0].max() - m[:, 0].min() < 1.0}
+    assert {23.58, 29.75, 20.0, 33.33} <= hash_ys
+    posts = [m for m in markings if np.allclose(m[:, 0], 0.0) or np.allclose(m[:, 0], 120.0)]
+    assert posts
+    assert any(np.allclose(m[:, 0], 0.0) and m[:, 1].max() - m[:, 1].min() > 5 for m in markings)
+    assert any(np.allclose(m[:, 0], 120.0) and m[:, 1].max() - m[:, 1].min() > 5 for m in markings)
+    scaled = sport.yard_lines(60.0, 26.665)
+    assert scaled[0]["x"] == pytest.approx(5.0)
+    assert scaled[2]["hash_marks"]["nfl"][0] == pytest.approx(11.79)
+
+
+def test_birds_eye_figure_draws_sport_markings_to_scale():
+    from motionlens.dashboard import birds_eye_figure
+
+    fig = birds_eye_figure({"bounds": [0, 0, 120, 53.33]})
+    assert fig.layout.yaxis.scaleanchor == "x"
+    assert fig.layout.yaxis.scaleratio == 1
+    texts = {a.text for a in fig.layout.annotations}
+    assert {"10", "20", "30", "40", "50"} <= texts
+    paths = [s for s in fig.layout.shapes if s.type == "path"]
+    rects = [s for s in fig.layout.shapes if s.type == "rect"]
+    assert len(paths) >= 25
+    assert len(rects) >= 3  # field plus the two end zones
+    yard = [s.path for s in paths if s.path.startswith("M 10.0000,")]
+    assert yard
+    shifted = birds_eye_figure({"rules": "soccer", "bounds": [0, 0, 105, 68]})
+    assert shifted.layout.yaxis.scaleanchor == "x"
+    assert shifted.layout.yaxis.scaleratio == 1
+
+
 def test_gridiron_formation_and_routes_are_measured_from_the_snap(tmp_path):
     df = _players([(0, 0.2), (1, 0.2), (2, 4.0)])
     assert american_football.snap_frame(df) == 1

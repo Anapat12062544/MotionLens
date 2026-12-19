@@ -258,14 +258,97 @@ def line_map(image: np.ndarray, boxes: np.ndarray | None = None) -> tuple[np.nda
     return np.where(lines, bins, 255).astype(np.uint8), field
 
 
+def _visible(H: np.ndarray, points: np.ndarray, field: np.ndarray, grass: bool = True) -> np.ndarray:
+    """Image projections of world points in front of the camera, optionally on grass.
+
+    Painted numbers are white, so they drop out of the grass mask; identity checks
+    look at those pixels with `grass=False`."""
+    h, w = field.shape
+    M = np.linalg.inv(H)
+    q = project(M, points)
+    centre = np.r_[project(H, [[w / 2, h / 2]])[0], 1.0] @ M.T
+    hom = np.c_[points, np.ones(len(points))] @ M.T
+    seen = hom[:, 2] * centre[2] > 0
+    seen &= (q[:, 0] > 1) & (q[:, 0] < w - 2) & (q[:, 1] > 1) & (q[:, 1] < h - 2)
+    if grass:
+        seen[seen] &= field[q[seen, 1].astype(int), q[seen, 0].astype(int)] > 0
+    return seen
+
+
+def _paint_near(bins: np.ndarray, q: np.ndarray, radius: int = 3) -> bool:
+    h, w = bins.shape
+    x, y = round(float(q[0])), round(float(q[1]))
+    if x < radius or y < radius or x >= w - radius or y >= h - radius:
+        return False
+    return bool(np.any(bins[y - radius : y + radius + 1, x - radius : x + radius + 1] != 255))
+
+
+def _number_paint(image: np.ndarray, q: np.ndarray, radius: int = 8) -> float:
+    """Share of bright pixels around q. A yard line is thin; a painted number is a blob."""
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    h, w = gray.shape
+    x, y = round(float(q[0])), round(float(q[1]))
+    if x < radius or y < radius or x >= w - radius or y >= h - radius:
+        return 0.0
+    patch = gray[y - radius : y + radius + 1, x - radius : x + radius + 1]
+    return float((patch > 180).mean())
+
+
+def yard_line_identity_error(
+    H: np.ndarray, bins: np.ndarray, field: np.ndarray, yard_lines: list[dict],
+    image: np.ndarray | None = None, cap_px: float = 20.0,
+) -> float | None:  # fmt: skip
+    """Fail the line check when parallel yard lines match the wrong paint.
+
+    Hash marks pin a line across the field; painted numbers tell neighbouring
+    yard lines apart. A 5-unit shift can still sit on yard-line paint, but the
+    numbered lines then land on unnumbered ones. None if too few lines are seen."""
+    if not yard_lines:
+        return None
+    M = np.linalg.inv(H)
+    hash_hits = hash_n = 0
+    numbered, plain = [], []
+    for line in yard_lines:
+        hashes = [y for ys in line["hash_marks"].values() for y in ys]
+        spots = np.asarray([[line["x"], y] for y in hashes], dtype=float)
+        seen = _visible(H, spots, field)
+        if seen.sum() < 2:
+            continue
+        q = project(M, spots[seen])
+        hash_n += len(q)
+        hash_hits += sum(_paint_near(bins, p) for p in q)
+        if image is None:
+            continue
+        number_pts = np.asarray(line["number_spots"], dtype=float)
+        nseen = _visible(H, number_pts, field, grass=False)
+        if not nseen.any():
+            continue
+        bright = float(np.mean([_number_paint(image, p) for p in project(M, number_pts[nseen])]))
+        (numbered if line.get("painted_number") else plain).append(bright)
+    if hash_n < 8:
+        return None
+    hash_score = hash_hits / hash_n
+    if hash_score < 0.5:
+        return cap_px
+    if image is None or len(numbered) < 2 or len(plain) < 2:
+        return 0.0 if hash_score >= 0.5 else cap_px
+    if float(np.mean(numbered)) < float(np.mean(plain)) + 0.25:
+        return cap_px
+    return 0.0
+
+
 def line_error(
     H: np.ndarray, bins: np.ndarray, field: np.ndarray, markings: list[np.ndarray],
-    cap_px: float = 20.0,
+    cap_px: float = 20.0, yard_lines: list[dict] | None = None,
+    image: np.ndarray | None = None,
 ) -> float | None:  # fmt: skip
     """Median px distance from the projected markings to line pixels of the same
     orientation, over the markings visible on the grass. None if under 40 marking
     points are visible. A frame is never cleared because its lines could not be
-    seen: if most markings find no line within cap_px, missing ones count as cap_px."""
+    seen: if most markings find no line within cap_px, missing ones count as cap_px.
+
+    When `yard_lines` is given, hash marks and painted numbers must also agree:
+    otherwise a homography shifted onto the next parallel line still scores well."""
     from scipy.ndimage import map_coordinates
 
     h, w = bins.shape
@@ -293,8 +376,15 @@ def line_error(
     # may be off by more than cap_px, so stay pessimistic.
     found = d < cap_px
     if found.sum() >= 40 and found.mean() >= 0.5:
-        return float(np.median(d[found]))
-    return float(np.median(np.minimum(d, cap_px)))
+        geometric = float(np.median(d[found]))
+    else:
+        geometric = float(np.median(np.minimum(d, cap_px)))
+    if not yard_lines:
+        return geometric
+    identity = yard_line_identity_error(H, bins, field, yard_lines, image, cap_px)
+    if identity is None:
+        return geometric
+    return max(geometric, identity)
 
 
 def metres_per_px(H: np.ndarray, points: np.ndarray) -> np.ndarray:
