@@ -1,22 +1,61 @@
 """Synchronized perspective and bird's-eye views. Run with: motionlens dashboard
 
-Streamlit only picks the video and hands the precomputed data to the viewer
-(viewer.html). Playback, drawing and interaction run in the browser, so playing
-does not re-run this script or rebuild the page.
+Streamlit only picks the video and the rules, then hands the precomputed data to
+the viewer (viewer.html). Playback, drawing and interaction run in the browser,
+so playing does not re-run this script or rebuild the page.
 
 `birds_eye_figure` draws the same sport markings to scale (Plotly, equal x/y).
+Changing Rules writes the calibration file and re-runs silver and gold.
 """
 
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import plotly.graph_objects as go
 
-from motionlens import registry, viewer
-from motionlens.config import load
+from motionlens import calibrate, registry, stages, viewer
+from motionlens.config import Config, load
 
 HEIGHT = 880
+
+
+def calibration_path(root: str | Path, video_id: str) -> Path:
+    """Where this video's calibration file lives under the data root."""
+    return Path(root) / "calibrations" / f"{video_id}.json"
+
+
+def video_calibration(root: str | Path, video_id: str) -> dict:
+    """The video's calibration, from its file or from the last silver run."""
+    path = calibration_path(root, video_id)
+    if path.exists():
+        return calibrate.load(path)
+    silver_run = Path(root) / "silver" / video_id / "run.json"
+    if silver_run.exists():
+        return json.loads(silver_run.read_text()).get("calibration") or {}
+    return {}
+
+
+def apply_rules(root: str | Path, video_id: str, rules: str, cfg: Config) -> dict:
+    """Save `rules` for this video, then re-run silver and gold so the views follow."""
+    root = Path(root)
+    path = calibration_path(root, video_id)
+    if not path.exists():
+        cal = video_calibration(root, video_id)
+        if not cal.get("keyframes"):
+            raise FileNotFoundError(f"no calibration for {video_id}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(cal, indent=1))
+    calibrate.save_rules(path, rules)
+    cfg = replace(cfg, out_dir=str(root))
+    stages.silver(video_id, path, cfg)
+    gold_dir = root / "gold" / video_id
+    if gold_dir.exists():
+        for leftover in gold_dir.glob("*.parquet"):
+            leftover.unlink()
+    stages.gold(video_id, cfg)
+    return calibrate.load(path)
 
 
 def _path(poly) -> str:
@@ -72,7 +111,7 @@ def run_app() -> None:
     root = Path(sys.argv[1] if len(sys.argv) > 1 else "data")
     config = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else None
 
-    st.set_page_config(page_title="MotionLens", layout="wide", initial_sidebar_state="collapsed")
+    st.set_page_config(page_title="MotionLens", layout="wide", initial_sidebar_state="expanded")
     st.markdown("""<style>
       header[data-testid="stHeader"], footer, #MainMenu { display: none; }
       .block-container { padding: 0.6rem 1rem 0 1rem; max-width: none; }
@@ -84,8 +123,29 @@ def run_app() -> None:
         st.error(f"No data under {root}/bronze. Run `motionlens demo` or `motionlens track <video>`.")
         st.stop()
 
-    left, right = st.columns([2, 7])
-    video_id = left.selectbox("Video", videos, label_visibility="collapsed")
+    video_id = st.sidebar.selectbox("Video", videos)
+    sports = registry.list_sports()
+    by_key = {sport.key: sport for sport in sports}
+    keys = [sport.key for sport in sports]
+    current = registry.for_calibration(video_calibration(root, video_id)).key
+    rules_key = f"rules:{video_id}"
+    if rules_key not in st.session_state:
+        st.session_state[rules_key] = current if current in keys else registry.DEFAULT.key
+    chosen = st.sidebar.selectbox(
+        "Rules",
+        keys,
+        format_func=lambda key: by_key[key].display_name,
+        key=rules_key,
+    )
+    if chosen != current:
+        cfg = replace(load(config), out_dir=str(root))
+        try:
+            with st.spinner("Re-running silver and gold…"):
+                apply_rules(root, video_id, chosen, cfg)
+        except (FileNotFoundError, ValueError) as exc:
+            st.sidebar.error(str(exc))
+            st.stop()
+        st.rerun()
 
     @st.cache_data(show_spinner="Preparing the viewer…")
     def build(video_id: str, stamp: tuple) -> str:
@@ -95,11 +155,14 @@ def run_app() -> None:
         clip = viewer.playable_video(run["video"]["path"], root / "bronze" / video_id / "preview.mp4")
         return viewer.page(data, clip)
 
-    # Rebuild when any layer of this video, or the viewer itself, changes on disk.
+    # Rebuild when any layer of this video, its calibration, or the viewer itself, changes on disk.
     stamp = tuple(p.stat().st_mtime for layer in ("bronze", "silver", "gold")
                   for p in sorted((root / layer / video_id).glob("*")) if p.is_file())  # fmt: skip
+    cal_file = calibration_path(root, video_id)
+    if cal_file.exists():
+        stamp += (cal_file.stat().st_mtime,)
     stamp += (Path(viewer.__file__).with_name("viewer.html").stat().st_mtime,)
-    right.caption("Space play/pause · ←/→ frame · Shift+←/→ 1 s · 1/2/3 mode · Esc deselect")
+    st.caption("Space play/pause · ←/→ frame · Shift+←/→ 1 s · 1/2/3 mode · Esc deselect")
     st.iframe(build(video_id, stamp), height=HEIGHT)  # our own generated page, not user input
 
 

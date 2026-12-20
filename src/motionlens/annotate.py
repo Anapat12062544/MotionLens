@@ -50,6 +50,7 @@ def click_points(image: np.ndarray) -> list[list[float]]:
 def save_keyframe(
     path: str | Path, video_id: str, frame_id: int, image_points, world_points,
     units: str | None = None, bounds: list[float] | None = None,
+    rules: str | None = None,
 ) -> float:  # fmt: skip
     """Add or replace the keyframe for frame_id. Returns the fit RMSE in world units."""
     _, rmse, _ = fit_homography(image_points, world_points)  # fails early on bad input
@@ -63,6 +64,10 @@ def save_keyframe(
         cal["units"] = units
     if bounds:
         cal["bounds"] = bounds
+    if rules is not None:
+        from motionlens.registry import get
+
+        cal["rules"] = get(rules).key
     cal["keyframes"] = sorted(
         [k for k in cal["keyframes"] if k["frame_id"] != frame_id]
         + [{"frame_id": frame_id, "image_points": image_points, "world_points": world_points}],

@@ -294,6 +294,7 @@ def apply_labels(df: pl.DataFrame, clusters: dict[int, int], bounds: list[float]
 
 class Soccer(Sport):
     key = "soccer"
+    display_name = "Soccer"
     units = "metres"
     bounds = BOUNDS
 

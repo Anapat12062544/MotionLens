@@ -201,6 +201,7 @@ def separation(df: pl.DataFrame) -> pl.DataFrame:
 
 class AmericanFootball(Sport):
     key = "american_football"
+    display_name = "American football"
     units = "yards"
     bounds = BOUNDS
 

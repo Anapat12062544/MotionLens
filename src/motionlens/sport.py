@@ -27,6 +27,7 @@ class Sport(ABC):
     """
 
     key: str
+    display_name: str
     units: str
     bounds: list[float]
 

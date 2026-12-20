@@ -28,3 +28,8 @@ def get(rules: str | None) -> Sport:
 def for_calibration(cal: dict) -> Sport:
     """The sport a calibration file selected, or the fallback when it has no rules entry."""
     return get(cal.get("rules"))
+
+
+def list_sports() -> list[Sport]:
+    """Registered sports, in the order the dashboard Rules dropdown shows them."""
+    return list(_BY_NAME.values())

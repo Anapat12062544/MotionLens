@@ -26,6 +26,18 @@ def load(path: str | Path) -> dict:
     for kf in cal["keyframes"]:
         if not {"frame_id", "image_points", "world_points"} <= kf.keys():
             raise ValueError(f"{path}: keyframe needs frame_id, image_points, world_points")
+    # `rules` is optional: a file without it still loads, and the registry falls back.
+    return cal
+
+
+def save_rules(path: str | Path, rules: str) -> dict:
+    """Write the chosen rules key into an existing calibration file and return it."""
+    from motionlens.registry import get
+
+    path = Path(path)
+    cal = json.loads(path.read_text())
+    cal["rules"] = get(rules).key
+    path.write_text(json.dumps(cal, indent=1))
     return cal
 
 

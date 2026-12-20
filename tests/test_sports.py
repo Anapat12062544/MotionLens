@@ -63,6 +63,11 @@ def test_registry_maps_rules_names_and_falls_back_when_they_are_missing():
     assert registry.for_calibration({"rules": "soccer"}) is soccer.implementation
     with pytest.raises(ValueError, match="unknown rules"):
         registry.get("curling")
+    listed = registry.list_sports()
+    assert [sport.key for sport in listed] == ["soccer", "american_football"]
+    assert [sport.display_name for sport in listed] == [
+        soccer.implementation.display_name, american_football.implementation.display_name,
+    ]
 
 
 def test_config_does_not_name_a_sport():
