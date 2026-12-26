@@ -9,7 +9,7 @@ import numpy as np
 import polars as pl
 
 from motionlens import calibrate, registry, soccer, stages, viewer
-from motionlens.annotate import save_keyframe
+from motionlens.annotate import landmark_window_title, save_keyframe
 from motionlens.config import Config
 from motionlens.dashboard import apply_rules, birds_eye_figure, calibration_path, video_calibration
 from motionlens.schema import OBSERVATION_SCHEMA, empty_row
@@ -174,3 +174,33 @@ def test_dashboard_sidebar_lists_rules_from_the_registry(tmp_path, monkeypatch):
     assert calibrate.load(calibration_path(tmp_path, VIDEO_ID))["rules"] == "soccer"
     gold = {p.stem for p in (tmp_path / "gold" / VIDEO_ID).glob("*.parquet")}
     assert "routes" not in gold and "formation" in gold
+
+
+def test_annotate_help_points_to_the_readme_landmark_tables():
+    import subprocess
+
+    result = subprocess.run(
+        ["motionlens", "annotate", "--help"],
+        check=False, capture_output=True, text=True,
+    )
+    assert result.returncode == 0
+    text = result.stdout.lower()
+    assert "landmark table" in text
+    assert "rules" in text
+
+
+def test_landmark_window_title_names_the_active_rules(tmp_path):
+    missing = tmp_path / "missing.json"
+    assert "README landmark tables" in landmark_window_title(missing)
+
+    path = tmp_path / "clip.json"
+    path.write_text(json.dumps({"calibration_id": "clip", "keyframes": []}))
+    untitled = landmark_window_title(path)
+    assert "README landmark tables" in untitled
+    assert untitled.startswith("click landmarks")
+
+    for sport in registry.list_sports():
+        path.write_text(json.dumps({"rules": sport.key}))
+        title = landmark_window_title(path)
+        assert sport.display_name in title
+        assert "README landmark tables" in title

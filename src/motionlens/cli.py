@@ -15,12 +15,24 @@ def main() -> None:
     p = sub.add_parser("track", help="video -> bronze observations")
     p.add_argument("video")
 
-    p = sub.add_parser("annotate", help="click landmarks on a frame -> calibration keyframe")
+    p = sub.add_parser(
+        "annotate",
+        help="click landmarks on a frame -> calibration keyframe (see README landmark tables)",
+        description=(
+            "Click landmarks on one video frame, then type each point's field position. "
+            "Use the landmark table in the README for the sport named by the calibration "
+            "file's rules entry. A file with no rules entry uses the fallback sport. "
+            "Pass --units and --bounds from that same table."
+        ),
+    )
     p.add_argument("video")
     p.add_argument("--frame", type=int, required=True)
     p.add_argument("--calibration", help="default: <out_dir>/calibrations/<video_id>.json")
-    p.add_argument("--units", default=None)
-    p.add_argument("--bounds", type=float, nargs=4, metavar=("X1", "Y1", "X2", "Y2"))
+    p.add_argument("--units", default=None, help="world units; see the README landmark tables")
+    p.add_argument(
+        "--bounds", type=float, nargs=4, metavar=("X1", "Y1", "X2", "Y2"),
+        help="field bounds; see the README landmark tables",
+    )
 
     p = sub.add_parser("keyframes", help="hand keyframes -> more keyframes, locked onto the markings")
     p.add_argument("video_id")

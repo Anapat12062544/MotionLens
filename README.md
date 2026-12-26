@@ -44,17 +44,37 @@ uv run motionlens --config configs/default.yaml track clips/play01.mp4
 
 Open `data/bronze/play01/annotated.mp4` and check that players keep their IDs.
 
-**Step 2 — calibrate.** Pick a frame where field markings are clearly visible and
-annotate it:
+**Step 2 — calibrate.** Pick the sport first. The calibration file stores it as
+`"rules"`: `"soccer"` or `"american_football"`. A file with no `rules` entry uses
+American football. After the first keyframe exists you can set or switch rules by
+editing `data/calibrations/<video_id>.json`, or in the dashboard **Rules**
+dropdown (that writes the same field and re-runs silver and gold). Use the
+landmark table for that sport.
+
+Pick a frame where field markings are clearly visible and annotate it.
+
+Soccer (`--units metres`, `--bounds 0 0 105 68`):
 
 ```bash
 uv run motionlens annotate clips/play01.mp4 --frame 0 --units metres --bounds 0 0 105 68
 ```
 
-A window opens. Click 6 or more landmarks you can place on the pitch (line
-intersections, penalty-area corners, spots), spread out and not all on one line. `u` undoes a
-click, **Enter** finishes. Then type each point's field position in the terminal as
-`x y`:
+American football (`--units yards`, `--bounds 0 0 120 53.33`):
+
+```bash
+uv run motionlens annotate clips/play01.mp4 --frame 0 --units yards --bounds 0 0 120 53.33
+```
+
+A window opens. The title points at these landmark tables and, when the
+calibration file already names `rules`, shows that sport. Click 6 or more
+landmarks you can place on the field (line intersections, area corners, spots,
+hash marks), spread out and not all on one line. `u` undoes a click, **Enter**
+finishes. Then type each point's field position in the terminal as `x y`.
+
+Soccer landmarks, in metres, on a 105 × 68 m pitch. Origin at the near-side
+corner on the low-x end. Pitches differ in size; the markings (penalty area,
+goal area, centre circle) do not. If you know the real size, pass it in
+`--bounds` and shift the coordinates to match.
 
 | Landmark | x | y |
 |---|---|---|
@@ -68,10 +88,41 @@ click, **Enter** finishes. Then type each point's field position in the terminal
 | Penalty spots | 11 or 94 | 34 |
 | Goalposts | 0 or 105 | 30.34 and 37.66 |
 
-These assume a 105 × 68 m pitch, in metres, with the origin at the near-side corner
-on the low-x end. Pitches differ in size; the markings (penalty area, goal area,
-centre circle) do not. If you know the real size, pass it in `--bounds` and shift
-the coordinates to match.
+American football landmarks, in yards, on a 120 × 53.33 yd field including the
+end zones. Origin at the near-side corner of the low-x end zone. Goal lines sit
+10 yards in from the end lines. Hash marks sit on every yard from goal line to
+goal line; click a yard line × hash mark when the sideline is out of view. Use
+the NFL or college hashes that match the paint. A different field size goes in
+`--bounds`; shift the coordinates to match.
+
+| Landmark | x | y |
+|---|---|---|
+| End lines × sidelines | 0 or 120 | 0 or 53.33 |
+| Goal lines | 10 and 110 | 0 or 53.33 |
+| Yard line marked 30, low-x half | 40 | 0 or 53.33 |
+| Yard line marked 30, high-x half | 80 | 0 or 53.33 |
+| Midfield (marked 50) | 60 | 0 or 53.33 |
+| Near sideline / far sideline | | 0 / 53.33 |
+| Hash marks, NFL | yard-line x from 10 to 110 | 23.58 and 29.75 |
+| Hash marks, college | yard-line x from 10 to 110 | 20 and 33.33 |
+| Painted yard numbers | 20, 30, 40, 50, 60, 70, 80, 90, 100 | 12 and 41.33 |
+
+After annotating, confirm the calibration file names the sport. Example for soccer:
+
+```json
+{
+  "calibration_id": "play01",
+  "video_id": "play01",
+  "units": "metres",
+  "rules": "soccer",
+  "bounds": [0.0, 0.0, 105.0, 68.0],
+  "keyframes": []
+}
+```
+
+For American football use `"rules": "american_football"`, `"units": "yards"` and
+`"bounds": [0.0, 0.0, 120.0, 53.33]`. Re-annotating a frame keeps the `rules`
+already stored in the file.
 
 If the camera moves, annotate more frames the same way (`--frame 150`, `--frame 300`,
 …). Positions between two annotated frames are carried by measured camera motion and
@@ -136,7 +187,7 @@ data/
                       camera_motion.parquet  frame-to-frame camera homography, scene ids
                       appearance.parquet     torso colour per detection
                       annotated.mp4, run.json
-  calibrations/<video_id>.json               your landmark keyframes
+  calibrations/<video_id>.json               landmark keyframes and `rules`
   silver/<video_id>/  observations.parquet   + world_x/y, group_id, velocity, quality_flag
                       run.json               quality summary
   gold/<video_id>/    track_summary, occupancy, proximity, group_shape, zone_events

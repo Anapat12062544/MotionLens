@@ -20,9 +20,32 @@ def read_frame(video: str | Path, frame_id: int) -> np.ndarray:
     return image
 
 
-def click_points(image: np.ndarray) -> list[list[float]]:
+def landmark_window_title(path: str | Path) -> str:
+    """OpenCV title: README landmark tables, plus the active rules display name when set."""
+    hint = "README landmark tables"
+    path = Path(path)
+    name = None
+    if path.exists():
+        try:
+            cal = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            cal = {}
+        rules = cal.get("rules")
+        if rules:
+            from motionlens.registry import get
+
+            try:
+                name = get(rules).display_name
+            except ValueError:
+                name = None
+    if name:
+        return f"{name} landmarks | {hint} | u = undo | Enter = done"
+    return f"click landmarks | {hint} | u = undo | Enter = done"
+
+
+def click_points(image: np.ndarray, title: str | None = None) -> list[list[float]]:
     points: list[list[float]] = []
-    title = "click landmarks | u = undo | Enter = done"
+    title = title or "click landmarks | README landmark tables | u = undo | Enter = done"
 
     def on_mouse(event, x, y, *_):
         if event == cv2.EVENT_LBUTTONDOWN:
@@ -79,7 +102,7 @@ def save_keyframe(
 
 
 def annotate(video, frame_id: int, path, units=None, bounds=None) -> None:
-    image_points = click_points(read_frame(video, frame_id))
+    image_points = click_points(read_frame(video, frame_id), landmark_window_title(path))
     if len(image_points) < 4:
         raise SystemExit(f"need at least 4 landmarks, got {len(image_points)}; nothing saved")
     print("Type the ground-plane position of each numbered point as: x y")
