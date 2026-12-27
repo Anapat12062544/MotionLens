@@ -187,6 +187,7 @@ def test_annotate_help_points_to_the_readme_landmark_tables():
     text = result.stdout.lower()
     assert "landmark table" in text
     assert "rules" in text
+    assert "line or circle" in text
 
 
 def test_landmark_window_title_names_the_active_rules(tmp_path):

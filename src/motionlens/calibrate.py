@@ -14,9 +14,13 @@ import numpy as np
 import polars as pl
 
 from motionlens.config import Config
-from motionlens.geometry import fit_homography, project
+from motionlens.geometry import constraint_residuals, fit_constraints, fit_homography, project
 
 log = logging.getLogger("motionlens")
+
+
+def _point_only(kf: dict) -> bool:
+    return not (kf.get("line_annotations") or kf.get("circle_annotations"))
 
 
 def load(path: str | Path) -> dict:
@@ -24,10 +28,76 @@ def load(path: str | Path) -> dict:
     if not cal.get("calibration_id") or not cal.get("keyframes"):
         raise ValueError(f"{path}: needs 'calibration_id' and at least one keyframe")
     for kf in cal["keyframes"]:
-        if not {"frame_id", "image_points", "world_points"} <= kf.keys():
+        if "frame_id" not in kf:
+            raise ValueError(f"{path}: keyframe needs frame_id")
+        has_points = "image_points" in kf or "world_points" in kf
+        if has_points and not {"image_points", "world_points"} <= kf.keys():
+            raise ValueError(f"{path}: keyframe needs frame_id, image_points, world_points")
+        if has_points and len(kf["image_points"]) != len(kf["world_points"]):
+            raise ValueError(f"{path}: keyframe image_points and world_points must match")
+        n_points = len(kf["image_points"]) if has_points else 0
+        n_marks = len(kf.get("line_annotations") or []) + len(kf.get("circle_annotations") or [])
+        if n_points == 0 and n_marks == 0:
+            raise ValueError(
+                f"{path}: keyframe needs image_points/world_points or line/circle annotations"
+            )
+        if _point_only(kf) and not has_points:
             raise ValueError(f"{path}: keyframe needs frame_id, image_points, world_points")
     # `rules` is optional: a file without it still loads, and the registry falls back.
     return cal
+
+
+def annotation_markings(cal: dict) -> list[dict]:
+    """The sport's named lines and circles in calibration coordinates."""
+    from motionlens.registry import for_calibration
+
+    sport = for_calibration(cal)
+    x1, y1, x2, y2 = cal.get("bounds") or sport.bounds
+    out = []
+    for mark in sport.annotation_markings(x2 - x1, y2 - y1):
+        item = dict(mark)
+        if item["kind"] == "line":
+            a, b, c = item["line"]
+            item["line"] = [a, b, c - a * x1 - b * y1]
+        else:
+            cx, cy = item["center"]
+            item["center"] = [cx + x1, cy + y1]
+        out.append(item)
+    return out
+
+
+def _marking_index(cal: dict) -> dict[str, dict]:
+    return {m["id"]: m for m in annotation_markings(cal)}
+
+
+def _resolve_annotations(kf: dict, cal: dict) -> tuple[list, list]:
+    marks = _marking_index(cal)
+    line_obs, circle_obs = [], []
+    for item in kf.get("line_annotations") or []:
+        mark = marks.get(item["marking"])
+        if mark is None or mark["kind"] != "line":
+            raise ValueError(f"unknown line marking: {item['marking']}")
+        line_obs.append((item["image_point"], tuple(mark["line"])))
+    for item in kf.get("circle_annotations") or []:
+        mark = marks.get(item["marking"])
+        if mark is None or mark["kind"] != "circle":
+            raise ValueError(f"unknown circle marking: {item['marking']}")
+        cx, cy = mark["center"]
+        circle_obs.append((item["image_point"], (cx, cy, mark["radius"])))
+    return line_obs, circle_obs
+
+
+def fit_keyframe(
+    kf: dict, cal: dict, ransac_threshold: float = 1.0,
+) -> tuple[np.ndarray, float, np.ndarray]:  # fmt: skip
+    """Fit one keyframe. Point-only keyframes use the original point fitter."""
+    if _point_only(kf):
+        return fit_homography(kf["image_points"], kf["world_points"], ransac_threshold)
+    image = kf.get("image_points") or []
+    world = kf.get("world_points") or []
+    line_obs, circle_obs = _resolve_annotations(kf, cal)
+    bounds = cal.get("bounds")
+    return fit_constraints(image, world, line_obs, circle_obs, ransac_threshold, bounds)
 
 
 def save_rules(path: str | Path, rules: str) -> dict:
@@ -54,23 +124,90 @@ def leave_one_out(image_pts: np.ndarray, world_pts: np.ndarray) -> float:
     return float(np.sqrt(np.mean(np.square(errors)))) if errors else float("nan")
 
 
+def leave_one_out_keyframe(kf: dict, cal: dict) -> float:
+    """RMS error of each annotation when the keyframe is refit without it."""
+    if _point_only(kf):
+        image = np.asarray(kf["image_points"], dtype=float)
+        world = np.asarray(kf["world_points"], dtype=float)
+        return leave_one_out(image, world)
+    image = list(kf.get("image_points") or [])
+    world = list(kf.get("world_points") or [])
+    lines = list(kf.get("line_annotations") or [])
+    circles = list(kf.get("circle_annotations") or [])
+    errors = []
+    n = len(image) + len(lines) + len(circles)
+    for i in range(n):
+        reduced = {"frame_id": kf["frame_id"], "image_points": [], "world_points": [],
+                   "line_annotations": [], "circle_annotations": []}  # fmt: skip
+        if i < len(image):
+            reduced["image_points"] = image[:i] + image[i + 1 :]
+            reduced["world_points"] = world[:i] + world[i + 1 :]
+            reduced["line_annotations"], reduced["circle_annotations"] = lines, circles
+            held = ("point", image[i], world[i])
+        elif i < len(image) + len(lines):
+            j = i - len(image)
+            reduced["image_points"], reduced["world_points"] = image, world
+            reduced["line_annotations"] = lines[:j] + lines[j + 1 :]
+            reduced["circle_annotations"] = circles
+            held = ("line", lines[j])
+        else:
+            j = i - len(image) - len(lines)
+            reduced["image_points"], reduced["world_points"] = image, world
+            reduced["line_annotations"] = lines
+            reduced["circle_annotations"] = circles[:j] + circles[j + 1 :]
+            held = ("circle", circles[j])
+        try:
+            H, _, _ = fit_keyframe(reduced, cal, ransac_threshold=1e9)
+            line_obs, circle_obs = _resolve_annotations(
+                {"line_annotations": [held[1]] if held[0] == "line" else [],
+                 "circle_annotations": [held[1]] if held[0] == "circle" else []},
+                cal,
+            )  # fmt: skip
+            if held[0] == "point":
+                err = constraint_residuals(H, [held[1]], [held[2]], [], [])
+            elif held[0] == "line":
+                err = constraint_residuals(H, [], [], line_obs, [])
+            else:
+                err = constraint_residuals(H, [], [], [], circle_obs)
+        except ValueError:
+            continue
+        if len(err):
+            errors.append(float(err[0]))
+    return float(np.sqrt(np.mean(np.square(errors)))) if errors else float("nan")
+
+
 def fit_keyframes(cal: dict, max_rmse: float) -> dict[int, tuple[np.ndarray, float]]:
     """frame_id -> (H, error). Raises if any keyframe fails its quality checks."""
     fits = {}
     for kf in cal["keyframes"]:
-        image = np.asarray(kf["image_points"], dtype=float)
-        world = np.asarray(kf["world_points"], dtype=float)
-        H, rmse, inliers = fit_homography(image, world, ransac_threshold=2 * max_rmse)
-        # With fewer than 6 landmarks there is nothing left over to cross-check with.
-        loo = leave_one_out(image[inliers], world[inliers]) if inliers.sum() >= 6 else None
-        if loo is None:
-            log.warning("keyframe %s has %d landmarks: its error cannot be cross-checked; "
-                        "annotate 6 or more", kf["frame_id"], len(image))  # fmt: skip
+        if _point_only(kf):
+            image = np.asarray(kf["image_points"], dtype=float)
+            world = np.asarray(kf["world_points"], dtype=float)
+            H, rmse, inliers = fit_homography(image, world, ransac_threshold=2 * max_rmse)
+            # With fewer than 6 landmarks there is nothing left over to cross-check with.
+            loo = leave_one_out(image[inliers], world[inliers]) if inliers.sum() >= 6 else None
+            n = len(image)
+            if loo is None:
+                log.warning("keyframe %s has %d landmarks: its error cannot be cross-checked; "
+                            "annotate 6 or more", kf["frame_id"], n)  # fmt: skip
+        else:
+            H, rmse, inliers = fit_keyframe(kf, cal, ransac_threshold=2 * max_rmse)
+            n = len(inliers)
+            n_points = len(kf.get("image_points") or [])
+            dof = (2 * n_points + len(kf.get("line_annotations") or [])
+                   + len(kf.get("circle_annotations") or []))  # fmt: skip
+            # Leave-one-out needs enough leftover constraints to refit.
+            loo = leave_one_out_keyframe(kf, cal) if n >= 6 and dof >= 10 else None
+            if loo is None or not np.isfinite(loo):
+                log.warning("keyframe %s has %d annotations: its error cannot be cross-checked; "
+                            "annotate more", kf["frame_id"], n)  # fmt: skip
+                loo = None
         error = max(rmse, loo or 0.0)
-        if error > max_rmse or (~inliers).sum() > max(1, len(image) // 4):
+        outliers = int((~inliers).sum())
+        if error > max_rmse or outliers > max(1, n // 4):
             raise ValueError(
                 f"keyframe {kf['frame_id']} rejected: fit rmse={rmse:.2f}, leave-one-out="
-                f"{loo if loo is None else round(loo, 2)}, outliers={(~inliers).sum()}/{len(image)}"
+                f"{loo if loo is None else round(loo, 2)}, outliers={outliers}/{n}"
                 f" (limit {max_rmse}). Re-annotate it."
             )
         fits[int(kf["frame_id"])] = (H, error)

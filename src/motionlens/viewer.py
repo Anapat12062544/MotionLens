@@ -156,8 +156,14 @@ def payload(root: str | Path, video_id: str, cfg: Config) -> dict:
                 None if r["line_error_px"] is None else round(r["line_error_px"], 2)
             )
             per_frame["kd"][i] = r["frames_from_keyframe"]
-    keyframes = {index[k["frame_id"]]: k["image_points"] for k in cal.get("keyframes", [])
-                 if k["frame_id"] in index}  # fmt: skip
+    keyframes = {}
+    for k in cal.get("keyframes", []):
+        if k["frame_id"] not in index:
+            continue
+        pts = list(k.get("image_points") or [])
+        pts += [a["image_point"] for a in k.get("line_annotations") or []]
+        pts += [a["image_point"] for a in k.get("circle_annotations") or []]
+        keyframes[index[k["frame_id"]]] = pts
 
     ball = [None] * len(frames)
     if (silver_dir / "ball.parquet").exists():

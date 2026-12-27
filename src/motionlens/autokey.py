@@ -26,8 +26,8 @@ from scipy.ndimage import map_coordinates
 from scipy.optimize import least_squares
 
 from motionlens.annotate import read_frame
-from motionlens.calibrate import BINS, line_map
-from motionlens.geometry import fit_homography, project
+from motionlens.calibrate import BINS, fit_keyframe, line_map
+from motionlens.geometry import project
 
 log = logging.getLogger("motionlens")
 CAP = 40.0  # px: how far a marking may be from its line and still be pulled onto it
@@ -150,7 +150,7 @@ def run(video_id: str, calibration_path: str | Path, out_dir: str | Path, markin
 
     for kf in manual:
         start = int(np.abs(np.array(frame_ids) - kf["frame_id"]).argmin())
-        H0, _, _ = fit_homography(kf["image_points"], kf["world_points"], ransac_threshold=1e9)
+        H0, _, _ = fit_keyframe(kf, cal, ransac_threshold=1e9)
         for direction in (1, -1):
             H, i, since, fails = H0, start, 0, 0
             while 0 <= i + direction < len(frame_ids) and fails < 2:

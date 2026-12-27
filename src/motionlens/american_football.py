@@ -11,6 +11,7 @@ import numpy as np
 import polars as pl
 
 from motionlens.analytics import trusted
+from motionlens.geometry import line_coefficients
 from motionlens.sport import GoldInputs, Sport
 
 log = logging.getLogger("motionlens")
@@ -35,6 +36,39 @@ def zones(length: float = 120.0, width: float = 53.33) -> dict[str, list[float]]
 
 
 ZONES = zones()
+
+
+def _line_mark(mark_id: str, label: str, p1, p2) -> dict:
+    return {"id": mark_id, "kind": "line", "label": label,
+            "line": line_coefficients(p1, p2).tolist()}  # fmt: skip
+
+
+def annotation_markings(length: float = 120.0, width: float = 53.33) -> list[dict]:
+    """Lines a click can be assigned to, origin at the low corner. No circles."""
+    sx, sy = length / 120.0, width / 53.33
+    marks = [
+        _line_mark("sideline_low_y", "sideline, low y", (0.0, 0.0), (length, 0.0)),
+        _line_mark("sideline_high_y", "sideline, high y", (0.0, width), (length, width)),
+        _line_mark("end_line_low_x", "end line, low x", (0.0, 0.0), (0.0, width)),
+        _line_mark("end_line_high_x", "end line, high x", (length, 0.0), (length, width)),
+        _line_mark("goal_line_low_x", "goal line, low x", (10.0 * sx, 0.0), (10.0 * sx, width)),
+        _line_mark("goal_line_high_x", "goal line, high x",
+                   (length - 10.0 * sx, 0.0), (length - 10.0 * sx, width)),
+        _line_mark("hash_row_nfl_low_y", "NFL hash row, low y",
+                   (10.0 * sx, NFL_HASHES[0] * sy), (length - 10.0 * sx, NFL_HASHES[0] * sy)),
+        _line_mark("hash_row_nfl_high_y", "NFL hash row, high y",
+                   (10.0 * sx, NFL_HASHES[1] * sy), (length - 10.0 * sx, NFL_HASHES[1] * sy)),
+        _line_mark("hash_row_college_low_y", "college hash row, low y",
+                   (10.0 * sx, COLLEGE_HASHES[0] * sy), (length - 10.0 * sx, COLLEGE_HASHES[0] * sy)),
+        _line_mark("hash_row_college_high_y", "college hash row, high y",
+                   (10.0 * sx, COLLEGE_HASHES[1] * sy),
+                   (length - 10.0 * sx, COLLEGE_HASHES[1] * sy)),
+    ]
+    for i in range(1, 20):  # 5-yard lines between the goal lines
+        x = (10.0 + 5.0 * i) * sx
+        marks.append(_line_mark(f"yard_line_{10 + 5 * i}",
+                                f"yard line at x={x:.2f}", (x, 0.0), (x, width)))
+    return marks
 
 
 def _scale(length: float, width: float) -> tuple[float, float]:
@@ -207,6 +241,9 @@ class AmericanFootball(Sport):
 
     def markings(self, length: float, width: float) -> list[np.ndarray]:
         return markings(length, width)
+
+    def annotation_markings(self, length: float, width: float) -> list[dict]:
+        return annotation_markings(length, width)
 
     def labels(self, length: float, width: float) -> list[dict]:
         return labels(length, width)

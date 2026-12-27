@@ -17,12 +17,15 @@ def main() -> None:
 
     p = sub.add_parser(
         "annotate",
-        help="click landmarks on a frame -> calibration keyframe (see README landmark tables)",
+        help="click landmarks, lines or circles on a frame -> calibration keyframe",
         description=(
-            "Click landmarks on one video frame, then type each point's field position. "
-            "Use the landmark table in the README for the sport named by the calibration "
-            "file's rules entry. A file with no rules entry uses the fallback sport. "
-            "Pass --units and --bounds from that same table."
+            "Click landmarks on one video frame. A click can be a landmark (then type "
+            "its field position) or anywhere on a visible line or circle (then pick "
+            "that marking from the active sport's list). Use the landmark table in the "
+            "README for the sport named by the calibration file's rules entry. A file "
+            "with no rules entry uses the fallback sport. Pass --units and --bounds "
+            "from that same table. A landmark counts as two constraints; a line or "
+            "circle click counts as one. Need at least 8."
         ),
     )
     p.add_argument("video")

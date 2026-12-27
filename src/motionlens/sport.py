@@ -40,6 +40,15 @@ class Sport(ABC):
     def markings(self, length: float, width: float) -> list[np.ndarray]:
         """Painted lines as world polylines, origin at the field's low corner."""
 
+    def annotation_markings(self, length: float, width: float) -> list[dict]:
+        """Named lines and circles a click can be assigned to, origin at the low corner.
+
+        Each entry has `id`, `kind` (`line` or `circle`) and `label`. A line also
+        has `line` = [a, b, c] with a x + b y + c = 0 and a² + b² = 1. A circle
+        has `center` [x, y] and `radius`. Empty when this sport has none.
+        """
+        return []
+
     def labels(self, length: float, width: float) -> list[dict]:
         """Painted text as {text, x, y}, origin at the field's low corner."""
         return []

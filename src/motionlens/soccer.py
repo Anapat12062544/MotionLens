@@ -9,6 +9,7 @@ import numpy as np
 import polars as pl
 
 from motionlens.analytics import trusted
+from motionlens.geometry import line_coefficients
 from motionlens.sport import GoldInputs, Sport
 
 BOUNDS = [0.0, 0.0, 105.0, 68.0]
@@ -28,6 +29,56 @@ def zones(length: float = 105.0, width: float = 68.0) -> dict[str, list[float]]:
 
 
 ZONES = zones()
+
+
+def _line_mark(mark_id: str, label: str, p1, p2) -> dict:
+    return {"id": mark_id, "kind": "line", "label": label,
+            "line": line_coefficients(p1, p2).tolist()}  # fmt: skip
+
+
+def annotation_markings(length: float = 105.0, width: float = 68.0) -> list[dict]:
+    """Lines and circles a click can be assigned to, origin at the low corner."""
+    L, W, cy = length, width, width / 2
+    y_pen = (cy - 20.16, cy + 20.16)
+    y_goal = (cy - 9.16, cy + 9.16)
+    marks = [
+        _line_mark("touchline_low_y", "touchline, low y", (0.0, 0.0), (L, 0.0)),
+        _line_mark("touchline_high_y", "touchline, high y", (0.0, W), (L, W)),
+        _line_mark("goal_line_low_x", "goal line, low x", (0.0, 0.0), (0.0, W)),
+        _line_mark("goal_line_high_x", "goal line, high x", (L, 0.0), (L, W)),
+        _line_mark("halfway", "halfway line", (L / 2, 0.0), (L / 2, W)),
+        _line_mark("penalty_area_low_x_front", "penalty area front, low x",
+                   (16.5, y_pen[0]), (16.5, y_pen[1])),
+        _line_mark("penalty_area_low_x_low_y", "penalty area, low x, low y",
+                   (0.0, y_pen[0]), (16.5, y_pen[0])),
+        _line_mark("penalty_area_low_x_high_y", "penalty area, low x, high y",
+                   (0.0, y_pen[1]), (16.5, y_pen[1])),
+        _line_mark("penalty_area_high_x_front", "penalty area front, high x",
+                   (L - 16.5, y_pen[0]), (L - 16.5, y_pen[1])),
+        _line_mark("penalty_area_high_x_low_y", "penalty area, high x, low y",
+                   (L - 16.5, y_pen[0]), (L, y_pen[0])),
+        _line_mark("penalty_area_high_x_high_y", "penalty area, high x, high y",
+                   (L - 16.5, y_pen[1]), (L, y_pen[1])),
+        _line_mark("goal_area_low_x_front", "goal area front, low x",
+                   (5.5, y_goal[0]), (5.5, y_goal[1])),
+        _line_mark("goal_area_low_x_low_y", "goal area, low x, low y",
+                   (0.0, y_goal[0]), (5.5, y_goal[0])),
+        _line_mark("goal_area_low_x_high_y", "goal area, low x, high y",
+                   (0.0, y_goal[1]), (5.5, y_goal[1])),
+        _line_mark("goal_area_high_x_front", "goal area front, high x",
+                   (L - 5.5, y_goal[0]), (L - 5.5, y_goal[1])),
+        _line_mark("goal_area_high_x_low_y", "goal area, high x, low y",
+                   (L - 5.5, y_goal[0]), (L, y_goal[0])),
+        _line_mark("goal_area_high_x_high_y", "goal area, high x, high y",
+                   (L - 5.5, y_goal[1]), (L, y_goal[1])),
+        {"id": "centre_circle", "kind": "circle", "label": "centre circle",
+         "center": [L / 2, cy], "radius": 9.15},
+        {"id": "penalty_arc_low_x", "kind": "circle", "label": "penalty arc, low x",
+         "center": [11.0, cy], "radius": 9.15},
+        {"id": "penalty_arc_high_x", "kind": "circle", "label": "penalty arc, high x",
+         "center": [L - 11.0, cy], "radius": 9.15},
+    ]
+    return marks
 
 
 def markings(length: float = 105.0, width: float = 68.0, step: float = 0.25) -> list[np.ndarray]:
@@ -300,6 +351,9 @@ class Soccer(Sport):
 
     def markings(self, length: float, width: float) -> list[np.ndarray]:
         return markings(length, width)
+
+    def annotation_markings(self, length: float, width: float) -> list[dict]:
+        return annotation_markings(length, width)
 
     def decorations(self) -> dict:
         """Corner arcs, goal frames and spots the pitch markings do not include."""

@@ -67,9 +67,13 @@ uv run motionlens annotate clips/play01.mp4 --frame 0 --units yards --bounds 0 0
 
 A window opens. The title points at these landmark tables and, when the
 calibration file already names `rules`, shows that sport. Click 6 or more
-landmarks you can place on the field (line intersections, area corners, spots,
-hash marks), spread out and not all on one line. `u` undoes a click, **Enter**
-finishes. Then type each point's field position in the terminal as `x y`.
+places you can identify, spread out and not all on one line. A click can be a
+landmark (line intersection, area corner, spot, hash mark) or anywhere on a
+visible line or circle. `u` undoes a click, **Enter** finishes. Then, for each
+numbered click, type a landmark as `x y`, or type the number or id of the
+marking that click sits on. The marking list is the active sport's lines and
+circles. A landmark counts as two constraints; a line or circle click counts as
+one. Need at least 8, and 6 or more clicks so the fit can be cross-checked.
 
 Soccer landmarks, in metres, on a 105 × 68 m pitch. Origin at the near-side
 corner on the low-x end. Pitches differ in size; the markings (penalty area,
