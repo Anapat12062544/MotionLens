@@ -6,6 +6,8 @@ so playing does not re-run this script or rebuild the page.
 
 `birds_eye_figure` draws the same sport markings to scale (Plotly, equal x/y).
 Changing Rules writes the calibration file and re-runs silver and gold.
+Debug mode annotates a keyframe in the browser and saves it through
+`annotate.save_keyframe`.
 """
 
 import json
@@ -13,9 +15,17 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
+import cv2
 import plotly.graph_objects as go
 
 from motionlens import calibrate, registry, stages, viewer
+from motionlens.annotate import (
+    collect_annotations,
+    constraint_count,
+    keyframe_quality,
+    read_frame,
+    save_keyframe,
+)
 from motionlens.config import Config, load
 
 HEIGHT = 880
@@ -56,6 +66,91 @@ def apply_rules(root: str | Path, video_id: str, rules: str, cfg: Config) -> dic
             leftover.unlink()
     stages.gold(video_id, cfg)
     return calibrate.load(path)
+
+
+def video_meta(root: str | Path, video_id: str) -> dict:
+    """Bronze metadata for this video: path, fps, size, frame count."""
+    run = json.loads((Path(root) / "bronze" / video_id / "run.json").read_text())
+    return run["video"]
+
+
+def debug_calibration(root: str | Path, video_id: str, rules: str | None = None) -> dict:
+    """Calibration context for Debug mode: existing file, else the chosen sport."""
+    cal = dict(video_calibration(root, video_id) or {})
+    if rules and not cal.get("rules"):
+        cal["rules"] = registry.get(rules).key
+    sport = registry.for_calibration(cal)
+    cal.setdefault("bounds", list(sport.bounds))
+    cal.setdefault("units", sport.units)
+    cal.setdefault("video_id", video_id)
+    cal.setdefault("calibration_id", video_id)
+    cal.setdefault("keyframes", [])
+    return cal
+
+
+def debug_markings(root: str | Path, video_id: str, rules: str | None = None) -> list[dict]:
+    """The active sport's named lines and circles for Debug-mode assignment."""
+    return calibrate.annotation_markings(debug_calibration(root, video_id, rules))
+
+
+def frame_click_xy(click: dict, frame_width: int, frame_height: int) -> list[float]:
+    """Map a displayed-image click back to original frame pixels."""
+    width = float(click.get("width") or frame_width)
+    height = float(click.get("height") or frame_height)
+    x = float(click["x"]) * frame_width / width
+    y = float(click["y"]) * frame_height / height
+    return [x, y]
+
+
+def draw_debug_clicks(image, identified: list[dict]):
+    """Copy of a BGR frame with numbered click markers for the Debug view."""
+    view = image.copy()
+    for i, item in enumerate(identified, 1):
+        px, py = round(item["image_point"][0]), round(item["image_point"][1])
+        cv2.circle(view, (px, py), 5, (0, 255, 255), -1)
+        cv2.putText(
+            view, str(i), (px + 8, py - 8),
+            cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2,
+        )
+    return view
+
+
+def save_debug_keyframe(
+    root: str | Path,
+    video_id: str,
+    frame_id: int,
+    identified: list[dict],
+    *,
+    max_rmse: float,
+    rules: str | None = None,
+) -> dict:
+    """Save a Debug-mode keyframe through `save_keyframe` and report fit quality."""
+    path = calibration_path(root, video_id)
+    cal = debug_calibration(root, video_id, rules)
+    marks = calibrate.annotation_markings(cal)
+    image_points, world_points, lines, circles = collect_annotations(identified, marks)
+    dof = constraint_count(image_points, lines, circles)
+    if dof < 8:
+        raise ValueError(
+            f"need at least 8 constraints (a landmark counts 2, a line or circle click 1), "
+            f"got {dof}; nothing saved"
+        )
+    rmse = save_keyframe(
+        path, video_id, frame_id, image_points, world_points,
+        units=cal.get("units"), bounds=cal.get("bounds"),
+        rules=cal.get("rules") or rules,
+        line_annotations=lines, circle_annotations=circles,
+    )
+    loaded = calibrate.load(path)
+    quality = keyframe_quality(loaded, frame_id, max_rmse)
+    return {
+        "path": str(path),
+        "rmse": quality["rmse"],
+        "save_rmse": float(rmse),
+        "rejected": quality["rejected"],
+        "reason": quality["reason"],
+        "keyframe": next(k for k in loaded["keyframes"] if int(k["frame_id"]) == int(frame_id)),
+    }
 
 
 def _path(poly) -> str:
@@ -105,6 +200,124 @@ def birds_eye_figure(cal: dict) -> go.Figure:
     return fig
 
 
+def _assignment_label(mark: dict) -> str:
+    return f"{mark['kind']}: {mark['label']} ({mark['id']})"
+
+
+def run_debug(root: Path, video_id: str, rules: str, config: str | None) -> None:
+    """Browser keyframe annotation: click the frame, assign markings, save."""
+    import streamlit as st
+    from streamlit_image_coordinates import streamlit_image_coordinates
+
+    meta = video_meta(root, video_id)
+    n_frames = int(meta.get("frame_count") or 1)
+    frame_id = int(st.number_input(
+        "Frame", min_value=0, max_value=max(n_frames - 1, 0), value=0, step=1,
+        key=f"debug-frame:{video_id}",
+    ))
+    clicks_key = f"debug-clicks:{video_id}:{frame_id}"
+    seen_key = f"debug-click-time:{video_id}:{frame_id}"
+    result_key = f"debug-result:{video_id}"
+    if clicks_key not in st.session_state:
+        st.session_state[clicks_key] = []
+
+    try:
+        image = read_frame(meta["path"], frame_id)
+    except ValueError as exc:
+        st.error(str(exc))
+        return
+
+    marks = debug_markings(root, video_id, rules)
+    identified = st.session_state[clicks_key]
+    view = cv2.cvtColor(draw_debug_clicks(image, identified), cv2.COLOR_BGR2RGB)
+    st.caption(
+        "Click the frame, then assign each click as a landmark or as a line/circle "
+        "from the active sport. A landmark counts as two constraints; a line or "
+        "circle click counts as one. Need at least 8."
+    )
+    click = streamlit_image_coordinates(
+        view, key=f"debug-image:{video_id}:{frame_id}", cursor="crosshair", width="stretch",
+    )
+    if click and click.get("unix_time") != st.session_state.get(seen_key):
+        st.session_state[seen_key] = click.get("unix_time")
+        h, w = image.shape[:2]
+        identified.append({"image_point": frame_click_xy(click, w, h)})
+        st.session_state[clicks_key] = identified
+        st.rerun()
+
+    options = ["Landmark"] + [_assignment_label(m) for m in marks]
+    by_label = {_assignment_label(m): m["id"] for m in marks}
+    assigned = []
+    for i, item in enumerate(identified):
+        cols = st.columns([0.4, 1.6, 3.4, 1.3, 1.3])
+        cols[0].markdown(f"**{i + 1}**")
+        cols[1].caption(f"({item['image_point'][0]:.1f}, {item['image_point'][1]:.1f})")
+        choice = cols[2].selectbox(
+            f"Click {i + 1}", options, key=f"debug-assign:{video_id}:{frame_id}:{i}",
+            label_visibility="collapsed",
+        )
+        entry = {"image_point": item["image_point"]}
+        if choice == "Landmark":
+            wx = cols[3].number_input(
+                f"x {i + 1}", value=0.0, key=f"debug-wx:{video_id}:{frame_id}:{i}",
+                label_visibility="collapsed",
+            )
+            wy = cols[4].number_input(
+                f"y {i + 1}", value=0.0, key=f"debug-wy:{video_id}:{frame_id}:{i}",
+                label_visibility="collapsed",
+            )
+            entry["world"] = [float(wx), float(wy)]
+        else:
+            entry["marking"] = by_label[choice]
+        assigned.append(entry)
+
+    undo, clear, save = st.columns(3)
+    if undo.button("Undo last click", disabled=not identified):
+        identified.pop()
+        st.session_state[clicks_key] = identified
+        st.rerun()
+    if clear.button("Clear clicks", disabled=not identified):
+        st.session_state[clicks_key] = []
+        st.rerun()
+    just_saved = False
+    if save.button("Save keyframe", type="primary"):
+        cfg = load(config)
+        try:
+            result = save_debug_keyframe(
+                root, video_id, frame_id, assigned,
+                max_rmse=cfg.calibration_max_rmse, rules=rules,
+            )
+        except ValueError as exc:
+            st.error(str(exc))
+        else:
+            st.session_state[result_key] = result
+            just_saved = True
+            units = debug_calibration(root, video_id, rules).get("units") or "world units"
+            st.success(
+                f"Saved keyframe {frame_id} to {result['path']} "
+                f"(fit RMSE {result['rmse']:.2f} {units})"
+            )
+            if result["rejected"]:
+                st.error(
+                    "This keyframe would be rejected by fit_keyframes. "
+                    + (result["reason"] or "Re-annotate it.")
+                )
+
+    previous = st.session_state.get(result_key)
+    if (
+        not just_saved
+        and previous
+        and previous.get("keyframe", {}).get("frame_id") == frame_id
+    ):
+        units = debug_calibration(root, video_id, rules).get("units") or "world units"
+        st.info(f"Last save: fit RMSE {previous['rmse']:.2f} {units}")
+        if previous["rejected"]:
+            st.error(
+                "This keyframe would be rejected by fit_keyframes. "
+                + (previous["reason"] or "Re-annotate it.")
+            )
+
+
 def run_app() -> None:
     import streamlit as st
 
@@ -146,6 +359,11 @@ def run_app() -> None:
             st.sidebar.error(str(exc))
             st.stop()
         st.rerun()
+
+    mode = st.sidebar.radio("Mode", ["Viewer", "Debug"], horizontal=True)
+    if mode == "Debug":
+        run_debug(root, video_id, chosen, config)
+        return
 
     @st.cache_data(show_spinner="Preparing the viewer…")
     def build(video_id: str, stamp: tuple) -> str:
